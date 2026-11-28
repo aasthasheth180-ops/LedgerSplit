@@ -10,3 +10,4 @@ from app.models.oauth_identity import OAuthIdentity
 from app.models.google_auth_challenge import GoogleAuthChallenge
 from app.models.payment_request import PaymentRequest
 from app.models.notification import Notification
+from app.models.password_reset_token import PasswordResetToken

@@ -13,7 +13,7 @@ from app.models.expense_split import ExpenseSplit  # noqa: F401
 from app.models.payment import Payment  # noqa: F401
 from app.models.auth_session import AuthSession  # noqa: F401
 from app.models.refresh_token import RefreshToken  # noqa: F401
-
+from app.models.password_reset_token import PasswordResetToken  # noqa: F401
 
 config = context.config
 
