@@ -6,8 +6,8 @@ from app.api.dependencies import get_current_user
 from app.db.database import get_db
 from app.models.user import User
 from app.schemas.payment import PaymentCreate, PaymentResponse
+from app.services.banking_provider import ManualExternalProvider
 from app.services.payment_service import (
-    create_payment,
     confirm_payment,
     reject_payment,
     list_group_payments,
@@ -38,7 +38,7 @@ def report_group_payment(
         max_length=128,
     ),
 ):
-    payment = create_payment(
+    payment = ManualExternalProvider().report(
         db=db,
         group_id=group_id,
         sender_id=current_user.id,

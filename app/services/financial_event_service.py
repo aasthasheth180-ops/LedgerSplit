@@ -12,8 +12,8 @@ from app.models.financial_event import FinancialEventSequence, FinancialOutbox
 
 EventType = Literal[
     "expense.created", "expense.edited", "expense.voided",
-    "payment.reported", "payment.confirmed", "payment.rejected",
-    "request.created", "request.edited", "request.cancelled", "request.applied",
+    "payment.reported", "payment.confirmed", "payment.rejected", "payment.evidence_attached",
+    "request.created", "request.edited", "request.cancelled", "request.applied", "request.evidence_attached",
     "group.created", "group.archived", "group.deleted",
     "group.member_added", "group.member_removed",
 ]

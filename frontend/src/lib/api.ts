@@ -65,5 +65,9 @@ export async function apiRequest<T>(
     return undefined as T;
   }
 
+  if (headers.get("Accept") === "image/png" && response.headers.get("Content-Type") === "image/png") {
+    return (await response.blob()) as T;
+  }
+
   return (await response.json()) as T;
 }

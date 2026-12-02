@@ -45,7 +45,7 @@ Append-only financial audit trail, actor and correlation metadata, reconciliatio
 
 Combined checkpoint: 811 backend tests and 116 frontend tests passed, with zero skips. Local Kafka uses a single broker with at-least-once delivery. Historical audit entries record opening state with limited provenance. See [PROGRESS.md](PROGRESS.md) for acceptance evidence and limitations.
 
-## 7. AI receipt and payment screenshot processing
+## 7. AI receipt and payment screenshot processing — complete for local development
 Receipt OCR/extraction, item and quantity splits, tax/discount/tip allocation, exact totals, user review/correction, confidence and duplicate detection. Payment screenshot OCR with duplicate detection; recipient confirmation required before marking received/settled. Zelle recipient-provided details or QR assistance only; mock banking provider for simulated events and future authorized integration design. No real bank integration claims. Prefer free/local OCR; validate upload type/size, privacy and malicious input, test arithmetic and authorization.
 
 - Scan receipts with AI-assisted OCR and extract merchant, date, item, quantity and price. Let users manually correct extracted data.

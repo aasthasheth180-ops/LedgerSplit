@@ -19,6 +19,8 @@ def create_expense(
     payer_id: int,
     payload: ExpenseCreate,
     idempotency_key: str | None = None,
+    *,
+    commit: bool = True,
 ) -> tuple[Expense, list[ExpenseSplit]]:
 
 # 1. Lock the group before changing its financial ledger.
@@ -100,7 +102,8 @@ def create_expense(
                     detail="Idempotency key already used for a different expense",
                 )
 
-            db.commit()
+            if commit:
+                db.commit()
             return existing_expense, existing_splits
 
     if group.currency == "JPY":

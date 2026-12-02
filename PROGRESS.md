@@ -1,3 +1,124 @@
+# Phase 7 local implementation
+
+Starting checkpoint: `01d821307ea2b7449424909bd7dec1a61c71e165` on `feature/ledgersplit-v2`.
+
+- Verified the starting branch, checkpoint and preservation of unrelated workspace changes. Read the roadmap, instructions and Phase 5/6 architecture documents. Reviewed expense, split, payment, request, settlement, notification, authorization and event handling entry points.
+- Added bounded, authenticated image upload and private PostgreSQL storage, Tesseract processing, retention and review states. Reused existing expense validation and recipient-only payment confirmation.
+- Added exact item and quantity allocation, reviewed evidence and conservative matching, Zelle instructions, a separate mock provider, and a React workflow. Evidence submission integrates with notifications, the audit and transactional outbox without changing balances.
+- The first five targeted backend tests passed after correcting database time comparisons to use statement time. Those tests used deterministic OCR until the local Tesseract verification. The first frontend production build passed.
+- See [Financial documents and payment assistance](docs/FINANCIAL_DOCUMENTS.md) for design, local setup, verification and limitations. Phase 7 is complete for local development. The owner approved the GitHub checkpoint subject to the focused acceptance recorded below.
+
+## Phase 7 acceptance evidence
+
+| Requirement | Local evidence |
+| --- | --- |
+| Final backend regression | 820 passed, zero failures, zero skips and two existing warnings in 238.96 seconds. The full suite used isolated PostgreSQL, Redis DB 15, real Kafka and real Docker Tesseract for the synthetic document workflows. All nine dedicated Phase 7 backend tests also passed in a targeted run. |
+| Private uploads | Synthetic PNG uploads, malformed content and image dimensions were tested. Scoped reads reject other members. Duplicate uploads return conflict and retention clears stored image and review data. |
+| OCR | Tesseract 5.5.0 ran inside the local worker image and recognized the synthetic receipt total and screenshot amount. Deterministic tests covered failure, timeout, retry, ambiguous dates and extracted amounts. |
+| Receipt review and allocation | Corrected merchant and item assignments created an expense through the existing service. Exact shares reconciled to the receipt, with quantity, equal, percentage and exact modes tested. A fault after expense staging left the document in review and rolled back the expense. |
+| Evidence and settlement | Real OCR produced a screenshot suggestion. Matching caught a currency mismatch and ambiguous candidates. Duplicate upload and repeated submission were safe. Evidence did not change balances, the payer could not confirm and the recipient confirmation changed the exact ledger balance once. |
+| Zelle assistance | The debtor could read recipient-provided details and an uploaded image through a pending request. An outsider could not access them. Transfer instructions direct users to their bank app. |
+| Mock banking | Local simulation cases covered delay, duplicate events, out-of-order events, conflicting IDs, success and failure. Simulated events left the shared ledger unchanged. |
+| Financial integration | Receipt creation used the existing financial audit and outbox. Payment evidence emitted a metadata-only event, notified the recipient and passed reconciliation. A Kafka topic delivered the new evidence event and the inbox ignored redelivery. |
+| Frontend | 118 tests passed across 12 files. TypeScript and production build passed. Lint passed with four existing React warnings. New component tests cover receipt review and payment mismatch messaging. |
+| Runtime and monitoring | The final local Compose stack started. The OCR, relay, consumer and reconciliation workers were running with zero restarts. The API passed readiness, the frontend served its route and the proxy returned 401 for unauthenticated evidence reads. Prometheus scraped the new document queue metric. |
+| Database and repository checks | Both Alembic checks showed no schema drift. Base, load, Kafka and monitoring Compose configurations passed. Diff whitespace checks passed with the existing README line-ending notice. |
+
+An additional authenticated API smoke test registered and signed in two synthetic users through the existing routes, then used Docker Tesseract for receipt and screenshot processing. It verified that corrected receipt shares produced a balance of 7.01, duplicate evidence and evidence submission left it at 7.01, and recipient confirmation moved it to 2.01. A successful mock event and its replay left the balance unchanged. The outer test transaction was rolled back.
+
+The first upload workflow test run exposed three failures from comparing against transaction-start time inside a long-lived savepoint. Processing and mock delivery now use PostgreSQL statement time. The first two-case frontend run exposed missing cleanup between tests. Explicit cleanup fixed it. No existing tests were modified.
+
+The OCR quality check used two English synthetic fixtures. Receipt formats with incomplete item fields need manual correction. Duplicate checks use exact normalized bytes and payment reference digests. They do not provide perceptual matching or bank verification. The frontend was evaluated with component tests and a live route smoke check. The end-to-end financial assertions ran through the API, isolated PostgreSQL and real Docker OCR. Browser-device coverage remains limited.
+
+## Focused final checkpoint
+
+| Check | Result |
+| --- | --- |
+| Final backend regression | 822 passed, zero failures, zero skips, two existing warnings in 310.73 seconds. Verified isolated PostgreSQL, Redis DB 15, local Kafka and Docker Tesseract. The focused document and concurrent settlement selection passed 18 tests. |
+| Financial safeguards | Exact per-member results verified for multiple items, different assignments, tax, discount, tip and deterministic minor-unit allocation. Invalid quantities and totals were rejected. Receipt membership checks and rollback remained in force. |
+| Document safeguards | Verified private, authenticated group-scoped retrieval, bounded byte and pixel decoding, malformed image handling, UUID identifiers, server-controlled download names, expiry and retry. OCR failure logging records exception classes, and telemetry and Kafka exclude image bytes and extracted fields. |
+| Evidence and banking | Exact file reuse across requests and case-insensitive transaction reference reuse were blocked. Amount and currency mismatches, ambiguous requests and unauthorized submission were covered. Existing confirm/reject concurrency guards passed. Mock events had no settlement authority. Zelle details stayed scoped to pending request participants. |
+| Browser acceptance | One Chromium scenario passed in 40.3 seconds at 1440 x 900 and an emulated 390 x 844. It used real login, the Docker-served UI, an isolated API and real Docker OCR. It checked the queued state, corrected receipt details, assigned quantities, reviewed adjustments, created the expense, matched screenshot evidence and confirmed as the recipient. The balance stayed at 7.01 through evidence submission and replay, then changed once to 2.01. Repeated confirmation returned 409 and left the balance unchanged. Neither viewport overflowed horizontally. |
+| Frontend and runtime | 118 frontend tests passed. TypeScript and the production build passed. Lint reported four existing React warnings. Both Alembic checks and all four Compose configurations passed. The OCR, relay, consumer and reconciliation workers each had zero restarts. API readiness and the live Prometheus document metric passed. |
+
+Early browser attempts hit an unwritable artifact directory, navigation and fixture-generation issues. The checkpoint rerun used an ignored writable output directory, the app's sidebar navigation and independent synthetic PNG generation. The successful run used the same application implementation. The temporary loopback test backend was stopped afterward.
+
+See [Financial documents and payment assistance](docs/FINANCIAL_DOCUMENTS.md) for the exact browser commands and additional OCR observations. The clean partial receipt yielded the expected total, one incomplete item and an ambiguous-date warning. The blurred low-contrast variant yielded no total or items. This fixture set establishes neither a production accuracy rate nor altered-image similarity detection. Bank and Zelle transfers remain external, and mock events remain simulated. Production retention, capacity, backup protection and authorized provider integration require separate validation.
+
+## Phase 7 verification commands
+
+```powershell
+$redisBinding = docker compose --env-file .env.docker port redis 6379
+if ($redisBinding -notmatch '^127\.0\.0\.1:(\d+)$') { throw 'Local Redis binding unavailable' }
+$env:TEST_REDIS_URL = 'redis://127.0.0.1:' + $Matches[1] + '/15'
+$env:TEST_KAFKA_BOOTSTRAP_SERVERS = '127.0.0.1:19092'
+$env:TEST_DOCUMENT_OCR_CONTAINER = docker compose --env-file .env.docker -f compose.yaml -f compose.kafka.yaml ps -q document-worker
+.venv/Scripts/python.exe -m pytest -q -p no:cacheprovider
+.venv/Scripts/python.exe -m pytest -q -p no:cacheprovider tests/test_financial_documents.py
+.venv/Scripts/python.exe -m alembic -c alembic_test.ini upgrade head
+.venv/Scripts/python.exe -m alembic -c alembic_test.ini check
+npm.cmd --prefix frontend run test
+npm.cmd --prefix frontend run lint
+npm.cmd --prefix frontend run build
+docker compose --env-file .env.docker config --quiet
+docker compose --env-file .env.docker -f compose.yaml -f compose.load.yaml config --quiet
+docker compose --env-file .env.docker -f compose.yaml -f compose.kafka.yaml config --quiet
+docker compose -f compose.monitoring.yaml config --quiet
+docker compose --env-file .env.docker -f compose.yaml -f compose.kafka.yaml up -d --build --wait
+docker compose --env-file .env.docker -f compose.yaml -f compose.kafka.yaml exec -T backend alembic check
+git diff --check
+```
+
+The test database validator and server-side catalog probe confirmed the isolated ledgersplit_test_db target before regression. Integration cases use test transactions, synthetic image bytes and unique Kafka topics. The real OCR tests invoke the Tesseract executable in the local worker. No live development ledger records were used as test data.
+
+## Phase 7 checkpoint file inventory
+
+The 31 originally proposed paths were retained. Focused acceptance added ROADMAP.md, a Playwright scenario and its local-only backend helper, for 34 paths. Preserve the unrelated frontend README edit, AGENTS.md, frontend test results, performance CSVs and private ignored files.
+
+### Modified paths
+
+```text
+.env.example
+Dockerfile
+PROGRESS.md
+ROADMAP.md
+app/api/payments.py
+app/core/financial_metrics.py
+app/main.py
+app/models/__init__.py
+app/services/expense_service.py
+app/services/financial_event_service.py
+compose.yaml
+frontend/nginx.conf
+frontend/src/App.tsx
+frontend/src/components/layout/AppSidebar.tsx
+frontend/src/lib/api.ts
+requirements.txt
+```
+
+### Created paths
+
+```text
+alembic/versions/6c0af87de103_private_financial_documents.py
+alembic/versions/6c0af87de104_payment_evidence_and_local_banking_.py
+app/api/financial_documents.py
+app/api/payment_assistance.py
+app/document_worker.py
+app/models/financial_document.py
+app/services/banking_provider.py
+app/services/document_extraction.py
+app/services/document_image.py
+app/services/document_ocr.py
+app/services/document_service.py
+app/services/receipt_allocation.py
+docs/FINANCIAL_DOCUMENTS.md
+frontend/e2e/documents.spec.ts
+frontend/src/pages/FinancialDocumentsPage.test.tsx
+frontend/src/pages/FinancialDocumentsPage.tsx
+scripts/phase7_browser_backend.py
+tests/test_financial_documents.py
+```
+
 # LedgerSplit V2 — Phase 5/6 implementation
 
 Updated: 2026-12-02
@@ -38,7 +159,7 @@ Phases 1–4 are complete for local development. Phases 5 and 6 passed their sep
 
 Warnings were the existing TestPayload collection warning and the existing Starlette 422 deprecation. Phase 5 delivery is at least once and local Kafka has one broker. Replay relies on retained PostgreSQL outbox data. Phase 6 opening snapshots cannot establish historical actors or allocate historical payments. Group scans traverse retained audit history, and compensating transactions for unsupported corrections need a future authorized workflow. Production operation, external alerts and larger-scale retention remain unverified.
 
-Phase 7 implementation has not begun.
+Phase 7 had not begun at this historical checkpoint.
 
 ## Verification commands
 

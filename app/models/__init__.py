@@ -13,3 +13,4 @@ from app.models.notification import Notification
 from app.models.password_reset_token import PasswordResetToken
 from app.models import financial_event  # noqa: F401
 from app.models import financial_audit  # noqa: F401
+from app.models import financial_document  # noqa: F401

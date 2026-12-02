@@ -7,6 +7,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.db.database import SessionLocal
 from app.models.financial_audit import FinancialFinding, FinancialReconciliation
 from app.models.group import Group
+from app.models.financial_document import FinancialDocument
 from app.models.financial_event import (
     FinancialDeliveryFailure, FinancialEventSequence, FinancialOutbox,
     ReconciliationTrigger,
@@ -43,6 +44,10 @@ class FinancialDeliveryCollector:
                 )), 0)).select_from(Group).outerjoin(
                     FinancialReconciliation, FinancialReconciliation.group_id == Group.id,
                 ).where(Group.deleted_at.is_(None)))
+                document_queued, document_failed = db.execute(select(
+                    func.count().filter(FinancialDocument.status == "queued"),
+                    func.count().filter(FinancialDocument.status == "failed"),
+                )).one()
         except SQLAlchemyError as error:
             LOGGER.warning("Financial metrics unavailable (%s)", type(error).__name__)
             return
@@ -54,6 +59,8 @@ class FinancialDeliveryCollector:
             ("dead_letters", "Durably dead-lettered source records", dead_letters),
             ("sequence_gaps", "Source records that encountered sequence gaps", gaps),
             ("consumer_lag", "Financial event sequences awaiting consumption", consumer_lag),
+            ("documents_queued", "Financial documents awaiting OCR", document_queued),
+            ("documents_failed", "Financial documents with exhausted OCR retries", document_failed),
             ("findings_open", "Unresolved financial discrepancies", unresolved),
             ("reconciliation_oldest_seconds", "Oldest time since a group was checked", max(0, oldest_report)),
         ):

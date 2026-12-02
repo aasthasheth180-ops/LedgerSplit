@@ -20,6 +20,12 @@ x-backend: &backend
     SMTP_USE_SSL: "false"
     EMAIL_FROM_ADDRESS: no-reply@ledgersplit.local
     PASSWORD_RESET_URL_BASE: http://localhost:8080/reset-password
+    DOCUMENT_MAX_BYTES: ${DOCUMENT_MAX_BYTES:-5000000}
+    DOCUMENT_MAX_PIXELS: ${DOCUMENT_MAX_PIXELS:-8000000}
+    DOCUMENT_MAX_DIMENSION: ${DOCUMENT_MAX_DIMENSION:-4000}
+    DOCUMENT_MAX_PER_GROUP: ${DOCUMENT_MAX_PER_GROUP:-100}
+    DOCUMENT_RETENTION_DAYS: ${DOCUMENT_RETENTION_DAYS:-30}
+    DOCUMENT_OCR_TIMEOUT: ${DOCUMENT_OCR_TIMEOUT:-15}
 
 services:
   mailpit:
@@ -102,6 +108,16 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
+    restart: unless-stopped
+
+  document-worker:
+    <<: *backend
+    command: [python, -m, app.document_worker]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    cpus: 1.0
+    mem_limit: 384m
     restart: unless-stopped
 
   frontend:

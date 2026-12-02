@@ -1,0 +1,419 @@
+import json
+import os
+import subprocess
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from io import BytesIO
+from uuid import uuid4
+
+import pytest
+from PIL import Image, ImageDraw, ImageFont
+from sqlalchemy import select
+
+from app.financial_event_worker import publish
+from app.api.dependencies import get_current_user
+from app.main import app
+from app.models.financial_document import FinancialDocument
+from app.models.financial_event import FinancialOutbox
+from app.models.payment import Payment
+from app.models.user import User
+from app.services.document_extraction import extract_document
+from app.services.document_image import InvalidDocumentImage, normalize_image
+from app.services.document_ocr import OCRFailure, RecognizedLine, TesseractOCR
+from app.services.document_service import expire_documents, process_next
+from app.services.financial_delivery_service import consume_event
+from app.services.financial_event_service import FinancialEvent
+from app.services.financial_reconciliation_service import inspect_ledger
+from app.services.ledger_service import calculate_group_balances
+from app.services.receipt_allocation import ReceiptReview, allocate_receipt
+from tests.test_financial_audit import historical_group
+from tests.test_payment_request_reconciliation import report
+from tests.test_payment_requests import request as create_request
+from tests.test_payment_service import payment_setup
+
+
+def synthetic_image(lines):
+    image = Image.new("RGB", (800, 420), "white")
+    drawing = ImageDraw.Draw(image)
+    font = ImageFont.load_default(size=35)
+    for index, line in enumerate(lines):
+        drawing.text((40, 30 + 49 * index), line, fill="black", font=font)
+    data = BytesIO()
+    image.save(data, format="PNG")
+    return data.getvalue()
+
+
+class FixtureOCR:
+    def __init__(self, lines):
+        self.lines = lines
+
+    def recognize(self, image):
+        assert image.startswith(b"\x89PNG")
+        container = os.getenv("TEST_DOCUMENT_OCR_CONTAINER")
+        if container:
+            result = subprocess.run(
+                ["docker", "exec", "-i", container, "python", "-c",
+                 "import sys,json; from dataclasses import asdict; "
+                 "from app.services.document_ocr import TesseractOCR; "
+                 "print(json.dumps([asdict(x) for x in TesseractOCR().recognize(sys.stdin.buffer.read())]))"],
+                input=image, capture_output=True, check=True, timeout=30,
+            )
+            return [RecognizedLine(**line) for line in json.loads(result.stdout)]
+        return [RecognizedLine(line, 98) for line in self.lines]
+
+
+@pytest.fixture
+def as_user(db_session):
+    def active(user_id):
+        app.dependency_overrides[get_current_user] = lambda: db_session.get(User, user_id)
+    try:
+        yield active
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+def test_image_limits_and_ambiguous_fields():
+    with pytest.raises(InvalidDocumentImage):
+        normalize_image(b"broken", max_pixels=100, max_dimension=100, max_bytes=10000)
+    with pytest.raises(InvalidDocumentImage):
+        normalize_image(synthetic_image(["TEST"]), max_pixels=100, max_dimension=100,
+                        max_bytes=100000)
+    result = extract_document("payment", [
+        RecognizedLine("AMOUNT: USD 15.00", 97), RecognizedLine("AMOUNT: USD 16.00", 55),
+        RecognizedLine("01/02/2026", 96),
+    ])
+    assert {"ambiguous_amount", "ambiguous_date"}.issubset(result["warnings"])
+
+
+def test_receipt_upload_ocr_review_and_atomic_expense(client, db_session, historical_group, as_user):
+    data = historical_group
+    group_id = data["group_id"]
+    as_user(data["alice_id"])
+    base = f"/groups/{group_id}/documents"
+    lines = ["SYNTHETIC MARKET", "2026-12-02", "10 x BREAD @ 1.00 10.00",
+             "SUBTOTAL USD 10.00", "TAX USD 0.01", "TOTAL USD 10.01"]
+    image = synthetic_image(lines)
+    assert client.post(f"{base}/receipt", content=b"bad").status_code == 422
+    uploaded = client.post(f"{base}/receipt", content=image)
+    assert uploaded.status_code == 201
+    doc = f"{base}/{uploaded.json()['id']}"
+    assert uploaded.json()["status"] == "queued"
+    assert client.post(f"{base}/receipt", content=image).status_code == 409
+    as_user(data["bob_id"])
+    assert client.get(doc).status_code == 404
+    as_user(data["alice_id"])
+    assert process_next(db_session, FixtureOCR(lines))
+    db_session.commit()
+    state = client.get(doc).json()
+    assert state["status"] == "review"
+    assert state["extraction"]["fields"]["total"] == "10.01"
+    review = {
+        "merchant": "Corrected Market", "date": "2026-12-02", "currency": "USD",
+        "subtotal": "10.00", "tax": "0.01", "discount": "0", "tip": "0", "total": "10.01",
+        "items": [{
+            "name": "Bread", "quantity": "10", "unit_price": "1.00", "line_total": "10.00",
+            "assignments": [{"user_id": data["alice_id"], "quantity": "3"},
+                            {"user_id": data["bob_id"], "quantity": "7"}],
+        }],
+    }
+    preview = client.post(doc + "/receipt-preview", json=review)
+    assert preview.status_code == 200
+    assert list(preview.json()["shares"].values()) == ["3", "7.01"]
+    applied = client.post(doc + "/apply-receipt", json=review)
+    assert applied.status_code == 200
+    assert client.post(doc + "/apply-receipt", json=review).json() == applied.json()
+    assert client.post(doc + "/apply-receipt", json={**review, "merchant": "Changed"}).status_code == 409
+    balances, issues = inspect_ledger(db_session, group_id)
+    assert issues == {}
+    assert Decimal(balances[str(data["alice_id"])]) == Decimal("57.01")
+
+
+def deliver_evidence_events(db, group_id):
+    bootstrap = os.getenv("TEST_KAFKA_BOOTSTRAP_SERVERS")
+    if not bootstrap:
+        return
+    from kafka import KafkaConsumer, KafkaProducer
+    from kafka.admin import KafkaAdminClient, NewTopic
+
+    suffix = uuid4().hex
+    topic = "ledgersplit.test.documents." + suffix
+    envelopes = list(db.scalars(select(FinancialOutbox.envelope).where(
+        FinancialOutbox.group_id == group_id,
+    ).order_by(FinancialOutbox.sequence)))
+    with closing(KafkaAdminClient(bootstrap_servers=bootstrap)) as admin:
+        admin.create_topics([NewTopic(topic, 1, 1, topic_configs={"retention.ms": "3600000"})])
+    with closing(KafkaProducer(bootstrap_servers=bootstrap, acks="all")) as producer:
+        for envelope in [*envelopes, envelopes[-1]]:
+            publish(producer, topic, str(group_id).encode(), envelope)
+    with closing(KafkaConsumer(
+        topic, bootstrap_servers=bootstrap, auto_offset_reset="earliest",
+        enable_auto_commit=False, consumer_timeout_ms=10000,
+    )) as consumer:
+        results = []
+        for record in consumer:
+            event = FinancialEvent.model_validate_json(record.value)
+            results.append(consume_event(db, suffix, event))
+            db.flush()
+            if len(results) == len(envelopes) + 1:
+                break
+        assert results == [True] * len(envelopes) + [False]
+
+
+def test_payment_evidence_cannot_confirm_and_duplicate_never_posts(client, db_session, historical_group, as_user):
+    data = historical_group
+    group_id = data["group_id"]
+    base = f"/groups/{group_id}"
+    pending = create_request(db_session, data)
+    payment = report(db_session, data, "10.00")
+    initial = calculate_group_balances(db_session, group_id)
+    lines = ["ZELLE", "AMOUNT: USD 10.00", "2026-12-02", "REFERENCE: SYNTHETIC123"]
+    as_user(data["bob_id"])
+    uploaded = client.post(f"{base}/documents/payment?payment_id={payment.id}&request_id={pending.id}",
+                           content=synthetic_image(lines))
+    assert uploaded.status_code == 201
+    assert client.post(f"{base}/documents/payment?payment_id={payment.id}&request_id={pending.id}",
+                       content=synthetic_image(lines)).status_code == 409
+    assert process_next(db_session, FixtureOCR(lines))
+    db_session.commit()
+    doc = f"{base}/documents/{uploaded.json()['id']}"
+    assert client.get(doc).json()["extraction"]["fields"]["amount"] == "10.00"
+    review = {"amount": "10", "currency": "USD", "reference": "SYNTHETIC123", "provider": "Zelle"}
+    assert "currency_mismatch" in client.post(doc + "/review-payment", json={**review, "currency": "EUR"}).json()["warnings"]
+    assert "payment_amount_or_status_mismatch" in client.post(
+        doc + "/review-payment", json={**review, "amount": "9.99"},
+    ).json()["warnings"]
+    as_user(data["alice_id"])
+    assert client.post(doc + "/review-payment?submit=true", json=review).status_code == 404
+    as_user(data["bob_id"])
+    assert client.post(doc + "/review-payment?submit=true", json=review).status_code == 200
+    assert client.post(doc + "/review-payment?submit=true", json=review).status_code == 200
+    assert calculate_group_balances(db_session, group_id) == initial
+    assert db_session.get(Payment, payment.id).status == "pending"
+    assert client.post(f"{base}/payments/{payment.id}/confirm").status_code == 403
+    envelopes = list(db_session.scalars(select(FinancialOutbox.envelope).where(
+        FinancialOutbox.group_id == group_id,
+    )))
+    assert sum(e["event_type"] == "payment.evidence_attached" for e in envelopes) == 1
+    assert "SYNTHETIC123" not in json.dumps(envelopes)
+    deliver_evidence_events(db_session, group_id)
+    as_user(data["alice_id"])
+    assert len(client.get(base + "/payment-evidence").json()) == 1
+    assert client.post(f"{base}/payments/{payment.id}/confirm").status_code == 200
+    assert client.post(f"{base}/payments/{payment.id}/confirm").status_code == 409
+    assert calculate_group_balances(db_session, group_id)[data["alice_id"]] == Decimal("40.00")
+    assert inspect_ledger(db_session, group_id)[1] == {}
+
+
+def test_retry_expiry_and_mock_events(client, db_session, historical_group, as_user):
+    data = historical_group
+    group_id = data["group_id"]
+    as_user(data["alice_id"])
+    base = f"/groups/{group_id}"
+    document_id = client.post(base + "/documents/receipt", content=synthetic_image(["RETRY"])).json()["id"]
+    from uuid import UUID
+    class FailedOCR:
+        def recognize(self, image):
+            raise OCRFailure
+    item = db_session.get(FinancialDocument, UUID(document_id))
+    for _ in range(3):
+        item.available_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        db_session.flush()
+        assert process_next(db_session, FailedOCR())
+    db_session.commit()
+    assert item.status == "failed"
+    doc = base + "/documents/" + document_id
+    assert client.post(doc + "/retry").status_code == 200
+    item.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    db_session.flush()
+    expire_documents(db_session)
+    db_session.commit()
+    assert client.get(doc).status_code == 410
+    assert item.image is None
+    initial = calculate_group_balances(db_session, group_id)
+    events = base + "/mock-bank/events"
+    transfer = str(uuid4())
+    event = {"event_id": str(uuid4()), "transfer_id": transfer, "sequence": 2, "status": "failed"}
+    assert client.post(events, json=event).json()["duplicate"] is False
+    assert client.post(events, json=event).json()["duplicate"] is True
+    assert client.post(events, json={**event, "status": "succeeded"}).status_code == 409
+    assert client.post(events, json={**event, "event_id": str(uuid4()), "sequence": 1, "status": "pending"}).status_code == 200
+    assert client.get(base + "/mock-bank/transfers/" + transfer).json()["status"] == "failed"
+    delayed = {**event, "event_id": str(uuid4()), "sequence": 3, "status": "succeeded", "delay_seconds": 60}
+    assert client.post(events, json=delayed).status_code == 200
+    assert client.get(base + "/mock-bank/transfers/" + transfer).json()["status"] == "failed"
+    assert calculate_group_balances(db_session, group_id) == initial
+
+
+def test_quantity_discount_tax_and_tip_rounding():
+    review = ReceiptReview.model_validate({
+        "merchant": "Fixture", "currency": "USD", "subtotal": "19.99", "tax": "0.71",
+        "discount": "1.03", "tip": "2.35", "total": "22.02", "items": [
+            {"name": "Shared", "quantity": 10, "unit_price": "1.00", "line_total": "10.00",
+             "assignments": [{"user_id": 1, "quantity": 3}, {"user_id": 2, "quantity": 2},
+                             {"user_id": 3, "quantity": 5}]},
+            {"name": "Single", "quantity": 1, "unit_price": "9.99", "line_total": "9.99",
+             "assignments": [{"user_id": 2, "quantity": 1}]},
+        ],
+    })
+    shares = allocate_receipt(review)
+    assert shares == {1: Decimal("3.31"), 2: Decimal("13.20"), 3: Decimal("5.51")}
+    assert sum(shares.values()) == Decimal("22.02")
+    assert allocate_receipt(review.model_copy(update={"items": [
+        item.model_copy(update={"assignments": list(reversed(item.assignments))})
+        for item in reversed(review.items)
+    ]})) == shares
+    item = review.items[0].model_copy(update={"assignments": review.items[0].assignments[:-1]})
+    with pytest.raises(ValueError, match="Assign the full item quantity"):
+        allocate_receipt(review.model_copy(update={"items": [item, review.items[1]]}))
+    for mode, shares in (
+        ("Equal", [{"user_id": 1}, {"user_id": 2}]),
+        ("Percent", [{"user_id": 1, "value": "49.99"}, {"user_id": 2, "value": "50.01"}]),
+        ("Exact", [{"user_id": 1, "value": "10.00"}, {"user_id": 2, "value": "12.02"}]),
+    ):
+        alternate = ReceiptReview.model_validate({
+            **review.model_dump(), "split_mode": mode, "shares": shares,
+        })
+        assert sum(allocate_receipt(alternate).values()) == Decimal("22.02")
+    with pytest.raises(ValueError, match="do not reconcile"):
+        allocate_receipt(review.model_copy(update={"total": Decimal("22.01")}))
+
+
+def test_ocr_timeout_is_sanitized(monkeypatch):
+    def timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired("synthetic", 1, output=b"untrusted synthetic text")
+    monkeypatch.setattr(subprocess, "run", timeout)
+    with pytest.raises(OCRFailure, match="^OCR unavailable$"):
+        TesseractOCR(timeout=1).recognize(synthetic_image(["SYNTHETIC"]))
+
+
+def test_zelle_details_are_visible_only_to_request_participants(client, db_session, historical_group, as_user):
+    import base64
+
+    data = historical_group
+    base = f"/groups/{data['group_id']}"
+    item = create_request(db_session, data)
+    as_user(data["alice_id"])
+    contact = "synthetic@example.com"
+    qr = base64.b64encode(synthetic_image(["SYNTHETIC QR FIXTURE"])).decode()
+    assert client.put(base + "/zelle-instructions", json={"contact": contact, "qr_base64": qr}).status_code == 200
+    path = f"{base}/payment-requests/{item.id}/zelle-instructions"
+    as_user(data["outsider_id"])
+    assert client.get(path).status_code == 403
+    as_user(data["bob_id"])
+    result = client.get(path)
+    assert result.status_code == 200
+    assert result.headers["cache-control"] == "no-store"
+    assert result.json()["contact"] == contact
+    assert result.json()["qr_base64"]
+    assert "outside LedgerSplit" in result.json()["instructions"]
+
+
+def test_receipt_expense_failure_keeps_document_in_review(client, db_session, historical_group, as_user, monkeypatch):
+    from uuid import UUID
+    from app.models.expense import Expense
+    from app.services import expense_service
+
+    data = historical_group
+    group_id = data["group_id"]
+    as_user(data["alice_id"])
+    base = f"/groups/{group_id}/documents"
+    uploaded = client.post(base + "/receipt", content=synthetic_image(["ROLLBACK FIXTURE"]))
+    document_id = uploaded.json()["id"]
+    document = db_session.get(FinancialDocument, UUID(document_id))
+    document.status = "review"
+    db_session.commit()
+    review = {
+        "merchant": "Synthetic rollback", "currency": "USD", "subtotal": "1", "tax": "0",
+        "discount": "0", "tip": "0", "total": "1", "items": [{
+            "name": "Fixture", "quantity": "1", "unit_price": "1", "line_total": "1",
+            "assignments": [{"user_id": data["alice_id"], "quantity": "1"}],
+        }],
+    }
+    def fail_audit(*args, **kwargs):
+        raise RuntimeError("synthetic audit failure")
+    monkeypatch.setattr(expense_service, "record_financial_mutation", fail_audit)
+    result = client.post(f"{base}/{document_id}/apply-receipt", json=review)
+    assert result.status_code == 500
+    db_session.expire_all()
+    assert document.status == "review" and document.expense_id is None
+    assert db_session.scalar(select(Expense.id).where(
+        Expense.group_id == group_id, Expense.description == "Synthetic rollback",
+    )) is None
+
+
+def test_unassigned_evidence_reports_ambiguous_requests(client, db_session, historical_group, as_user):
+    from app.models.group_member import GroupMember
+    from app.models.payment_request import PaymentRequest
+
+    data = historical_group
+    group_id = data["group_id"]
+    first = create_request(db_session, data)
+    db_session.add(GroupMember(group_id=group_id, user_id=data["outsider_id"], role="member"))
+    db_session.add(PaymentRequest(
+        group_id=group_id, requester_id=data["outsider_id"], debtor_id=data["bob_id"],
+        amount=first.amount,
+    ))
+    db_session.commit()
+    as_user(data["bob_id"])
+    base = f"/groups/{group_id}/documents"
+    uploaded = client.post(base + "/payment", content=synthetic_image(["AMBIGUOUS FIXTURE"]))
+    assert uploaded.status_code == 201
+    assert process_next(db_session, FixtureOCR(["AMBIGUOUS FIXTURE"]))
+    db_session.commit()
+    path = f"{base}/{uploaded.json()['id']}/review-payment"
+    review = {"amount": str(first.amount), "currency": "USD"}
+    response = client.post(path, json=review)
+    assert response.json()["warnings"] == ["ambiguous_match"]
+    assert len(response.json()["candidate_request_ids"]) == 2
+    assert client.post(path + "?submit=true", json=review).status_code == 422
+
+
+def test_evidence_digest_and_reference_cannot_be_reused_for_new_request(
+    client, db_session, historical_group, as_user,
+):
+    data = historical_group
+    group_id = data["group_id"]
+    base = f"/groups/{group_id}"
+    first = create_request(db_session, data)
+    initial = calculate_group_balances(db_session, group_id)
+    original = synthetic_image(["SYNTHETIC ORIGINAL", "AMOUNT: USD 10.00"])
+    as_user(data["bob_id"])
+
+    def upload(request_id, image):
+        return client.post(f"{base}/documents/payment?request_id={request_id}", content=image)
+
+    first_upload = upload(first.id, original)
+    assert first_upload.status_code == 201
+    assert process_next(db_session, FixtureOCR(["AMOUNT: USD 10.00"]))
+    db_session.commit()
+    first_path = f"{base}/documents/{first_upload.json()['id']}/review-payment"
+    review = {"amount": "10.00", "currency": "USD", "reference": "LOCAL-FIXTURE", "provider": "Zelle"}
+    assert client.post(first_path + "?submit=true", json=review).status_code == 200
+    as_user(data["alice_id"])
+    assert client.post(f"{base}/payment-requests/{first.id}/cancel").status_code == 200
+    replacement = create_request(db_session, data)
+    as_user(data["bob_id"])
+    assert upload(replacement.id, original).status_code == 409
+    assert client.post(first_path + "?submit=true", json={**review, "request_id": replacement.id}).status_code == 409
+    second = upload(replacement.id, synthetic_image(["SYNTHETIC SECOND IMAGE"]))
+    assert second.status_code == 201
+    assert process_next(db_session, FixtureOCR(["SYNTHETIC SECOND IMAGE"]))
+    db_session.commit()
+    second_path = f"{base}/documents/{second.json()['id']}/review-payment"
+    duplicate_review = {**review, "reference": "local-fixture"}
+    assert "duplicate_reference" in client.post(second_path, json=duplicate_review).json()["warnings"]
+    assert client.post(second_path + "?submit=true", json=duplicate_review).status_code == 422
+    assert calculate_group_balances(db_session, group_id) == initial
+
+
+def test_partial_receipt_layout_and_low_confidence():
+    incomplete = ["NORTH MARKET", "APPLES 4.50", "02/03/2026", "TOTAL USD 4.50"]
+    result = extract_document("receipt", FixtureOCR(incomplete).recognize(synthetic_image(incomplete)))
+    assert result["fields"]["total"] == "4.50"
+    assert result["items"][0]["quantity"] == ""
+    assert "incomplete_item_details" in result["warnings"]
+    assert "ambiguous_date" in result["warnings"]
+    low = extract_document("receipt", [RecognizedLine("TOTAL USD 4.50", 41)])
+    assert "low_confidence" in low["warnings"]
+    assert "missing_items" in low["warnings"]
