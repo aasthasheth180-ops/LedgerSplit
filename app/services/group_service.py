@@ -1,3 +1,4 @@
+from app.services.financial_audit_service import current_financial_state, record_financial_mutation
 import hashlib
 import json
 
@@ -194,6 +195,14 @@ def create_group(
         )
 
         db.add_all(memberships)
+        creation = record_financial_mutation(
+            db, group.id, "group.created", group.id, actor_id=creator_id,
+        )
+        for member_id in sorted(initial_member_ids | {creator_id}):
+            record_financial_mutation(
+                db, group.id, "group.member_added", member_id, actor_id=creator_id,
+                correlation_id=creation.correlation_id, causation_id=creation.event_id,
+            )
         db.commit()
         db.refresh(group)
 
@@ -287,6 +296,7 @@ def add_group_member(
         )
 
         db.add(member)
+        record_financial_mutation(db, group_id, "group.member_added", user.id, actor_id=requester_id)
         db.commit()
         db.refresh(member)
 
@@ -463,7 +473,9 @@ def remove_group_member(
                 ),
             )
 
+        before = current_financial_state(db, group_id, "member", member.user_id)
         db.delete(member)
+        record_financial_mutation(db, group_id, "group.member_removed", member.user_id, actor_id=requester_id, before=before)
         db.commit()
 
     except Exception:

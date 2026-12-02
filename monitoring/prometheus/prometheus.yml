@@ -20,3 +20,13 @@ scrape_configs:
     static_configs:
       - targets:
           - "localhost:9090"
+
+  - job_name: "ledgersplit-compose-financial"
+    metrics_path: /api/metrics/prometheus
+    static_configs:
+      - targets:
+          - "host.docker.internal:8080"
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: "ledgersplit_financial_.*"
+        action: keep

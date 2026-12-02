@@ -1,3 +1,4 @@
+from app.services.financial_audit_service import current_financial_state, record_financial_mutation
 from datetime import datetime, timezone
 
 from fastapi import HTTPException
@@ -68,7 +69,9 @@ def delete_group(
                 ),
             )
 
+        before = current_financial_state(db, group_id, "group", group_id)
         group.deleted_at = datetime.now(timezone.utc)
+        record_financial_mutation(db, group_id, "group.deleted", group_id, actor_id=requester_id, before=before)
 
         db.commit()
 
@@ -120,7 +123,9 @@ def archive_group(
                     detail="Resolve pending payments and requests first",
                 )
 
+        before = current_financial_state(db, group_id, "group", group_id)
         group.archived_at = datetime.now(timezone.utc)
+        record_financial_mutation(db, group_id, "group.archived", group_id, actor_id=requester_id, before=before)
 
         db.commit()
         db.refresh(group)
@@ -191,7 +196,9 @@ def void_expense(
                     ),
                 )
 
+        before = current_financial_state(db, group_id, "expense", expense.id)
         expense.voided_at = datetime.now(timezone.utc)
+        record_financial_mutation(db, group_id, "expense.voided", expense.id, actor_id=requester_id, before=before)
 
         db.commit()
 

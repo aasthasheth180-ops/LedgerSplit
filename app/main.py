@@ -6,7 +6,7 @@ from app.core.observability import install_observability
 from app.core.tracing import install_tracing
 from app.core.database_tracing import uninstall_database_tracing
 from app.db.database import engine
-from app.api import expenses
+from app.api import expenses, financial_reports
 from app.api.auth import router as auth_router
 from app.api.users import router as users_router
 from app.api.groups import router as groups_router
@@ -69,6 +69,7 @@ app.include_router(settlements_router)
 app.include_router(payments_router)
 app.include_router(payment_requests_router)
 app.include_router(notifications_router)
+app.include_router(financial_reports.router)
 
 
 @app.get("/")

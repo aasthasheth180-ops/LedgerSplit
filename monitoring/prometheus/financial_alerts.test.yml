@@ -1,0 +1,60 @@
+rule_files:
+  - rules/alerts.yml
+
+evaluation_interval: 5s
+
+tests:
+  - interval: 5s
+    input_series:
+      - series: ledgersplit_financial_outbox_oldest_seconds
+        values: '0 150+5x10 0+0x30'
+      - series: ledgersplit_financial_consumer_lag
+        values: '0 5+0x30 0+0x10'
+      - series: ledgersplit_financial_dead_letters
+        values: '0+0x3 1+0x80'
+      - series: ledgersplit_financial_findings_open
+        values: '0 2+0x10 0+0x30'
+      - series: ledgersplit_financial_reconciliation_oldest_seconds
+        values: '0 700+0x10 10+0x30'
+    alert_rule_test:
+      - eval_time: 40s
+        alertname: LedgerSplitFinancialOutboxStalled
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations: { summary: Financial event publishing is stalled }
+      - eval_time: 90s
+        alertname: LedgerSplitFinancialOutboxStalled
+        exp_alerts: []
+      - eval_time: 130s
+        alertname: LedgerSplitFinancialConsumerLag
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations: { summary: Financial event consumer is lagging }
+      - eval_time: 180s
+        alertname: LedgerSplitFinancialConsumerLag
+        exp_alerts: []
+      - eval_time: 30s
+        alertname: LedgerSplitFinancialDeadLetter
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations: { summary: A financial event was dead-lettered }
+      - eval_time: 360s
+        alertname: LedgerSplitFinancialDeadLetter
+        exp_alerts: []
+
+      - eval_time: 40s
+        alertname: LedgerSplitFinancialDiscrepancy
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations: { summary: A financial discrepancy requires review }
+      - eval_time: 90s
+        alertname: LedgerSplitFinancialDiscrepancy
+        exp_alerts: []
+      - eval_time: 40s
+        alertname: LedgerSplitFinancialReconciliationStale
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations: { summary: Financial reconciliation is overdue }
+      - eval_time: 90s
+        alertname: LedgerSplitFinancialReconciliationStale
+        exp_alerts: []

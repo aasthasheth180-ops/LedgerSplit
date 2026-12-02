@@ -1,3 +1,7 @@
+import os
+
+from app.core.correlation import request_correlation_id
+from app.core.financial_metrics import FinancialDeliveryCollector
 import json
 import logging
 import time
@@ -72,6 +76,9 @@ def install_observability(app):
         DatabaseReadinessCollector()
 )
 
+    if os.getenv("FINANCIAL_DELIVERY_METRICS") == "true":
+        prometheus.registry.register(FinancialDeliveryCollector())
+
     app.state.prometheus_metrics = prometheus
 
     @app.exception_handler(RequestValidationError)
@@ -111,7 +118,11 @@ def install_observability(app):
 
         try:
             try:
-                response = await call_next(request)
+                correlation_token = request_correlation_id.set(request_id)
+                try:
+                    response = await call_next(request)
+                finally:
+                    request_correlation_id.reset(correlation_token)
 
             except Exception as exc:
                 logger.error(

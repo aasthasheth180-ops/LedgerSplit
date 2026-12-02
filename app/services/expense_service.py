@@ -1,3 +1,4 @@
+from app.services.financial_audit_service import current_financial_state, record_financial_mutation
 
 from decimal import Decimal
 
@@ -175,6 +176,7 @@ def create_expense(
 
         db.add_all(splits)
         db.flush()
+        record_financial_mutation(db, group_id, "expense.created", expense.id, actor_id=expense.paid_by)
 
         db.commit()
 
@@ -325,10 +327,13 @@ def update_expense(db: Session, group_id: int, expense_id: int, requester_id: in
         expense, splits = get_expense_details(db, group_id, expense_id, requester_id)
         if expense.paid_by != requester_id:
             raise HTTPException(status_code=403, detail="Only the payer can edit this expense")
+        before = current_financial_state(db, group_id, "expense", expense.id)
         expense.description = payload.description
         expense.category = payload.category
         expense.expense_date = payload.expense_date
         expense.reference = payload.reference or None
+        if db.is_modified(expense):
+            record_financial_mutation(db, group_id, "expense.edited", expense.id, actor_id=requester_id, before=before)
         db.flush()
         db.commit()
         return expense, splits

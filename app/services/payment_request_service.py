@@ -1,3 +1,4 @@
+from app.services.financial_audit_service import current_financial_state, record_financial_mutation
 from datetime import datetime, timezone
 from decimal import Decimal
 
@@ -6,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.payment_request import PaymentRequest
+from app.models.financial_audit import PaymentAllocation
 from app.schemas.payment_request import PaymentRequestCreate
 from app.services.group_service import (
     lock_group,
@@ -137,6 +139,7 @@ def create_payment_request(
 
         db.add(payment_request)
         db.flush()
+        record_financial_mutation(db, group_id, "request.created", payment_request.id, actor_id=requester_id)
         db.refresh(payment_request)
         notify(db, payment_request.debtor_id, f"request-{payment_request.status}:{payment_request.id}", f"Payment request #{payment_request.id}: {payment_request.status}.")
         db.commit()
@@ -220,8 +223,10 @@ def cancel_payment_request(
                 detail="Only pending requests can be cancelled",
             )
 
+        before = current_financial_state(db, group_id, "request", payment_request.id)
         payment_request.status = "cancelled"
         payment_request.resolved_at = datetime.now(timezone.utc)
+        record_financial_mutation(db, group_id, "request.cancelled", payment_request.id, actor_id=requester_id, before=before)
 
         db.flush()
         db.refresh(payment_request)
@@ -240,7 +245,8 @@ def reconcile_payment_request(
     sender_id: int,
     recipient_id: int,
     amount: Decimal,
-) -> None:
+    payment_id: int,
+) -> tuple[PaymentRequest, dict | None] | None:
     payment_request = db.scalar(
         select(PaymentRequest).where(
             PaymentRequest.group_id == group_id,
@@ -253,6 +259,7 @@ def reconcile_payment_request(
     if payment_request is None:
         return
 
+    before = current_financial_state(db, group_id, "request", payment_request.id)
     remaining = (
         payment_request.amount
         - payment_request.fulfilled_amount
@@ -260,6 +267,10 @@ def reconcile_payment_request(
 
     applied_amount = min(amount, remaining)
 
+    db.add(PaymentAllocation(
+        payment_id=payment_id, group_id=group_id,
+        request_id=payment_request.id, amount=applied_amount,
+    ))
     payment_request.fulfilled_amount += applied_amount
 
     if payment_request.fulfilled_amount == payment_request.amount:
@@ -267,6 +278,7 @@ def reconcile_payment_request(
         payment_request.resolved_at = datetime.now(timezone.utc)
 
     db.flush()
+    return payment_request, before
 
 from app.schemas.payment_request import PaymentRequestUpdate
 
@@ -283,8 +295,11 @@ def update_payment_request(db: Session, group_id: int, request_id: int, requeste
             raise HTTPException(status_code=403, detail="Only the requester can edit this request")
         if item.status != "pending":
             raise HTTPException(status_code=409, detail="Only pending requests can be edited")
+        before = current_financial_state(db, group_id, "request", item.id)
         item.description = payload.description
         item.due_date = payload.due_date
+        if db.is_modified(item):
+            record_financial_mutation(db, group_id, "request.edited", item.id, actor_id=requester_id, before=before)
         db.commit()
         return item
     except Exception:

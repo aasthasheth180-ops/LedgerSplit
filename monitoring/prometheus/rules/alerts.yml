@@ -71,3 +71,42 @@ groups:
         annotations:
           summary: "LedgerSplit database unavailable"
           description: "The PostgreSQL readiness probe has failed."
+
+      - alert: LedgerSplitFinancialOutboxStalled
+        expr: ledgersplit_financial_outbox_oldest_seconds > 120
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "Financial event publishing is stalled"
+
+      - alert: LedgerSplitFinancialConsumerLag
+        expr: ledgersplit_financial_consumer_lag > 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Financial event consumer is lagging"
+
+      - alert: LedgerSplitFinancialDeadLetter
+        expr: delta(ledgersplit_financial_dead_letters[5m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "A financial event was dead-lettered"
+
+      - alert: LedgerSplitFinancialDiscrepancy
+        expr: ledgersplit_financial_findings_open > 0
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "A financial discrepancy requires review"
+
+      - alert: LedgerSplitFinancialReconciliationStale
+        expr: ledgersplit_financial_reconciliation_oldest_seconds > 600
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "Financial reconciliation is overdue"

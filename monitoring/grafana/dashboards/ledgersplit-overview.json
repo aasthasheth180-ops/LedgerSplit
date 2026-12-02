@@ -1012,6 +1012,92 @@
       ],
       "title": "API Availability",
       "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "dg5wi32qvqdxcd"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 40
+      },
+      "id": 12,
+      "title": "Financial event delivery",
+      "type": "timeseries",
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "ledgersplit_financial_outbox_pending",
+          "legendFormat": "Pending"
+        },
+        {
+          "refId": "B",
+          "expr": "ledgersplit_financial_outbox_retrying",
+          "legendFormat": "Retrying"
+        },
+        {
+          "refId": "C",
+          "expr": "ledgersplit_financial_consumer_lag",
+          "legendFormat": "Unconsumed sequences"
+        },
+        {
+          "refId": "D",
+          "expr": "ledgersplit_financial_sequence_gaps",
+          "legendFormat": "Sequence gaps"
+        },
+        {
+          "refId": "E",
+          "expr": "ledgersplit_financial_dead_letters",
+          "legendFormat": "Dead letters"
+        }
+      ]
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "dg5wi32qvqdxcd"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 48
+      },
+      "id": 13,
+      "title": "Unresolved financial discrepancies",
+      "type": "timeseries",
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "ledgersplit_financial_findings_open",
+          "legendFormat": "Unresolved financial discrepancies"
+        }
+      ]
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "dg5wi32qvqdxcd"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 48
+      },
+      "id": 14,
+      "title": "Oldest reconciliation report (seconds)",
+      "type": "timeseries",
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "ledgersplit_financial_reconciliation_oldest_seconds",
+          "legendFormat": "Oldest reconciliation report (seconds)"
+        }
+      ]
     }
   ],
   "preload": false,

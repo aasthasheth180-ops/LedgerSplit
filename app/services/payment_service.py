@@ -1,3 +1,4 @@
+from app.services.financial_audit_service import current_financial_state, record_financial_mutation
 from decimal import Decimal
 
 from fastapi import HTTPException, status
@@ -116,6 +117,7 @@ def create_payment(
 
         db.add(payment)
         db.flush()
+        record_financial_mutation(db, group_id, "payment.reported", payment.id, actor_id=sender_id)
         notify(db, payment.to_user_id, f"payment-reported:{payment.id}", f"Payment #{payment.id} was reported. Please confirm receipt.")
         if payment.status in ("confirmed", "rejected"):
             notify(db, payment.from_user_id, f"payment-{payment.status}:{payment.id}", f"Payment #{payment.id} was {payment.status}.")
@@ -221,6 +223,7 @@ def confirm_payment(
             )
 
         # 7. Atomically change pending -> confirmed.
+        before = current_financial_state(db, group_id, "payment", payment.id)
         result = db.execute(
             update(Payment)
             .where(
@@ -251,13 +254,21 @@ def confirm_payment(
         payment.status = updated.status
         payment.confirmed_at = updated.confirmed_at
 
-        reconcile_payment_request(
+        confirmed = record_financial_mutation(db, group_id, "payment.confirmed", payment.id, actor_id=recipient_id, before=before)
+        applied_request = reconcile_payment_request(
             db=db,
             group_id=group_id,
             sender_id=payment.from_user_id,
             recipient_id=payment.to_user_id,
             amount=payment.amount,
+            payment_id=payment.id,
         )
+        if applied_request is not None:
+            applied_request, request_before = applied_request
+            record_financial_mutation(
+                db, group_id, "request.applied", applied_request.id, before=request_before,
+                actor_id=recipient_id, correlation_id=confirmed.correlation_id, causation_id=confirmed.event_id,
+            )
 
         if payment.status in ("confirmed", "rejected"):
             notify(db, payment.from_user_id, f"payment-{payment.status}:{payment.id}", f"Payment #{payment.id} was {payment.status}.")
@@ -321,6 +332,7 @@ def reject_payment(
             )
 
         # 5. Atomically update the payment status.
+        before = current_financial_state(db, group_id, "payment", payment.id)
         result = db.execute(
             update(Payment)
             .where(
@@ -347,6 +359,7 @@ def reject_payment(
 
         payment.status = updated.status
         payment.confirmed_at = updated.confirmed_at
+        record_financial_mutation(db, group_id, "payment.rejected", payment.id, actor_id=recipient_id, before=before)
 
         if payment.status in ("confirmed", "rejected"):
             notify(db, payment.from_user_id, f"payment-{payment.status}:{payment.id}", f"Payment #{payment.id} was {payment.status}.")
