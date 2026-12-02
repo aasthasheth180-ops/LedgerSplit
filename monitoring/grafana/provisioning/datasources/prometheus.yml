@@ -1,0 +1,10 @@
+apiVersion: 1
+
+datasources:
+  - name: LedgerSplit-Prometheus
+    uid: dg5wi32qvqdxcd
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false

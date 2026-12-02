@@ -1,0 +1,73 @@
+groups:
+  - name: ledgersplit_alerts
+    rules:
+
+      - alert: LedgerSplitAPIDown
+        expr: up{job="ledgersplit-api"} == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "LedgerSplit API is unreachable"
+          description: "Prometheus cannot scrape the LedgerSplit API."
+
+      - alert: LedgerSplitHighErrorRate
+        expr: |
+          (
+            sum(rate(ledgersplit_http_errors_total[1m]))
+            /
+            clamp_min(
+              sum(rate(ledgersplit_http_requests_total[1m])),
+              0.001
+            )
+          ) > 0.05
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "High API error rate"
+          description: "More than 5% of HTTP requests are server errors."
+
+      - alert: LedgerSplitHighLatency
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le) (
+              rate(ledgersplit_http_request_duration_seconds_bucket[1m])
+            )
+          ) > 1
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "High API response latency"
+          description: "P95 response latency exceeds one second."
+
+      - alert: LedgerSplitDatabasePoolHigh
+        expr: ledgersplit_db_pool_utilization_percent > 80
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "High database connection utilization"
+          description: "Database pool utilization exceeds 80%."
+
+      - alert: LedgerSplitDatabasePoolCritical
+        expr: ledgersplit_db_pool_utilization_percent >= 95
+        for: 15s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Database connection pool nearly exhausted"
+          description: "Database pool utilization has reached 95%."
+
+
+
+      - alert: LedgerSplitDatabaseUnavailable
+        expr: ledgersplit_db_ready == 0
+        for: 15s
+        labels:
+          severity: critical
+        annotations:
+          summary: "LedgerSplit database unavailable"
+          description: "The PostgreSQL readiness probe has failed."

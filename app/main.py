@@ -1,23 +1,49 @@
 from fastapi import FastAPI
-
+from fastapi.middleware.cors import CORSMiddleware
+from contextlib import asynccontextmanager
 from app.core.config import settings
-from app.api import auth, users, groups, expenses
+from app.core.observability import install_observability
+from app.core.tracing import install_tracing
+from app.core.database_tracing import uninstall_database_tracing
+from app.db.database import engine
+from app.api import expenses
 from app.api.auth import router as auth_router
 from app.api.users import router as users_router
 from app.api.groups import router as groups_router
 from app.api.balances import router as balances_router
 from app.api.settlements import router as settlements_router
 from app.api.payments import router as payments_router
-from fastapi.middleware.cors import CORSMiddleware
 from app.api.payment_requests import router as payment_requests_router
+from app.api.notifications import router as notifications_router
+
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    try:
+        yield
+    finally:
+        provider = getattr(
+            app.state,
+            "tracer_provider",
+            None,
+        )
+
+        if provider is not None:
+            try:
+                uninstall_database_tracing(engine)
+            finally:
+                provider.shutdown()
+
+
+
 
 app = FastAPI(
     title=settings.APP_NAME,
     description="Shared Expense and Payment Reconciliation Platform",
     version=settings.APP_VERSION,
+    lifespan=lifespan,
 )
-
-from app.core.observability import install_observability
 
 install_observability(app)
 
@@ -29,7 +55,6 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Register authentication endpoints
 app.include_router(auth_router)
 app.include_router(users_router)
 app.include_router(groups_router)
@@ -38,8 +63,8 @@ app.include_router(balances_router)
 app.include_router(settlements_router)
 app.include_router(payments_router)
 app.include_router(payment_requests_router)
-from app.api.notifications import router as notifications_router
 app.include_router(notifications_router)
+
 
 @app.get("/")
 def root():
@@ -55,3 +80,6 @@ def health_check():
         "status": "healthy",
         "service": "ledgersplit-api",
     }
+
+
+install_tracing(app)
