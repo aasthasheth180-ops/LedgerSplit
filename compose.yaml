@@ -1,12 +1,40 @@
 x-backend: &backend
   build: .
-  environment:
+  environment: &backend-env
     APP_ENV: development
     DATABASE_URL: postgresql+psycopg://ledger:${POSTGRES_PASSWORD:?required}@db:5432/ledger
     JWT_SECRET_KEY: ${DOCKER_JWT_SECRET:?required}
     TRUSTED_ORIGINS: http://localhost:8080
     GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+    REDIS_ENABLED: "true"
+    REDIS_URL: redis://redis:6379/0
+    REDIS_CONNECT_TIMEOUT_SECONDS: "2"
+    REDIS_SOCKET_TIMEOUT_SECONDS: "2"
+    REDIS_MAX_CONNECTIONS: "20"
+    REDIS_KEY_PREFIX: ledgersplit
+
 services:
+  redis:
+    image: redis:7.4-alpine
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --maxmemory
+      - 128mb
+      - --maxmemory-policy
+      - noeviction
+    ports:
+      - "127.0.0.1::6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
   db:
     image: postgres:18
     environment:
@@ -20,14 +48,22 @@ services:
       interval: 5s
       timeout: 5s
       retries: 20
+
   migrate:
     <<: *backend
     command: [alembic, upgrade, head]
     depends_on:
       db:
         condition: service_healthy
+
   backend:
     <<: *backend
+    environment:
+      <<: *backend-env
+      FORWARDED_ALLOW_IPS: "172.28.10.10"
+    networks:
+      default:
+      proxy:
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -36,6 +72,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
+
   worker:
     <<: *backend
     command: [python, -m, app.reminder_worker]
@@ -43,15 +80,28 @@ services:
       backend:
         condition: service_healthy
     restart: unless-stopped
+
   frontend:
     build:
       context: frontend
       args:
         VITE_GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
     ports:
-      - '127.0.0.1:8080:80'
+      - "127.0.0.1:8080:80"
+    networks:
+      proxy:
+        ipv4_address: 172.28.10.10
     depends_on:
       backend:
         condition: service_healthy
+
 volumes:
   ledger_data:
+  redis_data:
+
+networks:
+  proxy:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.10.0/24

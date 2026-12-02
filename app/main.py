@@ -15,28 +15,33 @@ from app.api.settlements import router as settlements_router
 from app.api.payments import router as payments_router
 from app.api.payment_requests import router as payment_requests_router
 from app.api.notifications import router as notifications_router
-
+from app.core.redis_client import initialize_redis, close_redis
+from starlette.concurrency import run_in_threadpool
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     try:
+        initialize_redis()
+
         yield
+
     finally:
-        provider = getattr(
-            app.state,
-            "tracer_provider",
-            None,
-        )
+        try:
+            await run_in_threadpool(close_redis)
 
-        if provider is not None:
-            try:
-                uninstall_database_tracing(engine)
-            finally:
-                provider.shutdown()
+        finally:
+            provider = getattr(
+                app.state,
+                "tracer_provider",
+                None,
+            )
 
-
-
+            if provider is not None:
+                try:
+                    uninstall_database_tracing(engine)
+                finally:
+                    provider.shutdown()
 
 app = FastAPI(
     title=settings.APP_NAME,

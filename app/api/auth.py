@@ -12,6 +12,7 @@ from app.core.cookies import (
     set_refresh_cookie,
     clear_refresh_cookie,
 )
+from app.core.rate_limit_dependencies import enforce_ip_rate_limit
 from app.db.database import get_db
 from app.schemas.user import UserCreate, UserResponse
 from app.services.user_service import (
@@ -99,26 +100,43 @@ def create_login_response(
 )
 def register_user(
     user_data: UserCreate,
+    request: Request,
     db: Session = Depends(get_db),
 ):
+    enforce_ip_rate_limit(
+        request=request,
+        scope="register-ip",
+        limit=settings.REGISTER_IP_LIMIT,
+        window_seconds=settings.REGISTER_IP_WINDOW_SECONDS,
+    )
+
     try:
         return create_user(db, user_data)
+
     except (EmailAlreadyRegisteredError, IntegrityError):
         db.rollback()
+
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Email already registered",
         )
-
 @router.post(
     "/login",
     dependencies=[Depends(require_trusted_origin)],
 )
 def login_user(
     credentials: UserLogin,
+    request: Request,
     response: Response,
     db: Session = Depends(get_db),
 ):
+    enforce_ip_rate_limit(
+        request=request,
+        scope="login-ip",
+        limit=settings.LOGIN_IP_LIMIT,
+        window_seconds=settings.LOGIN_IP_WINDOW_SECONDS,
+    )
+
     user = authenticate_user(
         db=db,
         email=str(credentials.email),
@@ -138,7 +156,6 @@ def login_user(
         response=response,
         remember_me=credentials.remember_me,
     )
-
 @router.post(
     "/google",
     dependencies=[Depends(require_trusted_origin)],
@@ -149,6 +166,12 @@ def google_login(
     response: Response,
     db: Session = Depends(get_db),
 ):
+    enforce_ip_rate_limit(
+        request=request,
+        scope="google-login-ip",
+        limit=settings.GOOGLE_LOGIN_IP_LIMIT,
+        window_seconds=settings.GOOGLE_LOGIN_IP_WINDOW_SECONDS,
+    )
     try:
         identity = verify_google_credential(
             credentials.credential
@@ -244,6 +267,12 @@ def issue_google_challenge(
     response: Response,
     db: Session = Depends(get_db),
 ):
+    enforce_ip_rate_limit(
+        request=request,
+        scope="google-challenge-ip",
+        limit=settings.GOOGLE_CHALLENGE_IP_LIMIT,
+        window_seconds=settings.GOOGLE_CHALLENGE_IP_WINDOW_SECONDS,
+    )
     if not settings.GOOGLE_CLIENT_ID:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

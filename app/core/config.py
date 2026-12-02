@@ -1,3 +1,4 @@
+import math
 import os
 from urllib.parse import urlsplit
 
@@ -70,6 +71,137 @@ class Settings:
             raise ValueError(
                 "REMEMBER_ME_EXPIRE_DAYS must be at least SESSION_EXPIRE_DAYS"
             )
+
+
+        # Redis configuration
+        redis_enabled = os.getenv(
+            "REDIS_ENABLED", "false"
+        ).strip().lower()
+
+        if redis_enabled not in ("true", "false"):
+            raise ValueError(
+                "REDIS_ENABLED must be true or false"
+            )
+
+        self.REDIS_ENABLED = redis_enabled == "true"
+
+        self.REDIS_URL = os.getenv(
+            "REDIS_URL", ""
+        ).strip()
+
+        self.REDIS_CONNECT_TIMEOUT_SECONDS = float(
+            os.getenv("REDIS_CONNECT_TIMEOUT_SECONDS", "2")
+        )
+
+        self.REDIS_SOCKET_TIMEOUT_SECONDS = float(
+            os.getenv("REDIS_SOCKET_TIMEOUT_SECONDS", "2")
+        )
+
+        self.REDIS_MAX_CONNECTIONS = int(
+            os.getenv("REDIS_MAX_CONNECTIONS", "20")
+        )
+
+        self.REDIS_KEY_PREFIX = os.getenv(
+            "REDIS_KEY_PREFIX", "ledgersplit"
+        ).strip()
+
+        if self.REDIS_ENABLED:
+            parsed_redis = urlsplit(self.REDIS_URL)
+
+            if (
+                parsed_redis.scheme not in ("redis", "rediss")
+                or not parsed_redis.hostname
+                or parsed_redis.fragment
+            ):
+                raise ValueError(
+                    "REDIS_URL must be a valid Redis URL"
+                )
+
+            _ = parsed_redis.port
+
+        if (
+            not math.isfinite(self.REDIS_CONNECT_TIMEOUT_SECONDS)
+            or self.REDIS_CONNECT_TIMEOUT_SECONDS <= 0
+        ):
+            raise ValueError(
+                "REDIS_CONNECT_TIMEOUT_SECONDS must be positive and finite"
+            )
+
+        if (
+            not math.isfinite(self.REDIS_SOCKET_TIMEOUT_SECONDS)
+            or self.REDIS_SOCKET_TIMEOUT_SECONDS <= 0
+        ):
+            raise ValueError(
+                "REDIS_SOCKET_TIMEOUT_SECONDS must be positive and finite"
+            )
+
+        if self.REDIS_MAX_CONNECTIONS <= 0:
+            raise ValueError(
+                "REDIS_MAX_CONNECTIONS must be greater than zero"
+            )
+
+        if (
+            not self.REDIS_KEY_PREFIX
+            or any(char.isspace() for char in self.REDIS_KEY_PREFIX)
+        ):
+            raise ValueError(
+                "REDIS_KEY_PREFIX must be nonempty and contain no whitespace"
+            )
+
+
+        # Authentication rate limiting
+        rate_limit_enabled = os.getenv(
+            "RATE_LIMIT_ENABLED", "false"
+        ).strip().lower()
+
+        if rate_limit_enabled not in ("true", "false"):
+            raise ValueError(
+                "RATE_LIMIT_ENABLED must be true or false"
+            )
+
+        self.RATE_LIMIT_ENABLED = (
+            rate_limit_enabled == "true"
+        )
+
+        if self.RATE_LIMIT_ENABLED and not self.REDIS_ENABLED:
+            raise ValueError(
+                "Rate limiting requires Redis to be enabled"
+            )
+
+        rate_limit_defaults = {
+            "LOGIN_IP_LIMIT": 30,
+            "LOGIN_IP_WINDOW_SECONDS": 300,
+            "LOGIN_ACCOUNT_LIMIT": 5,
+            "LOGIN_ACCOUNT_WINDOW_SECONDS": 900,
+            "REGISTER_IP_LIMIT": 10,
+            "REGISTER_IP_WINDOW_SECONDS": 3600,
+            "GOOGLE_LOGIN_IP_LIMIT": 30,
+            "GOOGLE_LOGIN_IP_WINDOW_SECONDS": 300,
+            "GOOGLE_CHALLENGE_IP_LIMIT": 30,
+            "GOOGLE_CHALLENGE_IP_WINDOW_SECONDS": 300,
+            "FORGOT_PASSWORD_IP_LIMIT": 10,
+            "FORGOT_PASSWORD_IP_WINDOW_SECONDS": 900,
+            "FORGOT_PASSWORD_ACCOUNT_LIMIT": 3,
+            "FORGOT_PASSWORD_ACCOUNT_WINDOW_SECONDS": 3600,
+            "RESET_PASSWORD_IP_LIMIT": 10,
+            "RESET_PASSWORD_IP_WINDOW_SECONDS": 900,
+        }
+
+        for name, default in rate_limit_defaults.items():
+            value = int(os.getenv(name, str(default)))
+
+            maximum = (
+                604800
+                if name.endswith("_WINDOW_SECONDS")
+                else 1_000_000
+            )
+
+            if not 1 <= value <= maximum:
+                raise ValueError(
+                    f"{name} must be between 1 and {maximum}"
+                )
+
+            setattr(self, name, value)
 
         # Trusted frontend origins
         self.TRUSTED_ORIGINS = [
