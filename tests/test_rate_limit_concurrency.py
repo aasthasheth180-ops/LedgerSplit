@@ -278,3 +278,20 @@ def test_repeated_concurrency_has_no_race_condition(
     assert sum(result[1] for result in results) == 10
 
     assert int(client.get(key)) == 10
+
+
+def test_concurrent_normalized_account_attempts_are_atomic(
+    redis_environment,
+):
+    test_url, client, prefix = redis_environment
+    normalized_email = "concurrent.account@example.com"
+    key = f"{prefix}:login-account:{normalized_email}"
+
+    results = execute_concurrent_requests(
+        test_url,
+        [key] * 30,
+        5,
+    )
+
+    assert sum(result[1] for result in results) == 5
+    assert int(client.get(key)) == 5

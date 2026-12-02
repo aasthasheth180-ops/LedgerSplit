@@ -1,5 +1,6 @@
 import os
 import time
+from dataclasses import replace
 from uuid import uuid4
 
 import pytest
@@ -13,6 +14,7 @@ from app.db.database import get_db
 from app.main import app
 
 from app.services.google_auth_service import (
+    GoogleIdentity,
     InvalidGoogleCredentialError,
 )
 
@@ -51,6 +53,10 @@ def rate_limited_client(monkeypatch, db_session):
         "REGISTER_IP",
         "GOOGLE_LOGIN_IP",
         "GOOGLE_CHALLENGE_IP",
+        "LOGIN_ACCOUNT",
+        "FORGOT_PASSWORD_IP",
+        "FORGOT_PASSWORD_ACCOUNT",
+        "RESET_PASSWORD_IP",
     ):
         monkeypatch.setattr(
             settings, f"{scope}_LIMIT", 2
@@ -277,8 +283,14 @@ def test_google_challenge_exceeding_limit(
 
 def test_different_ip_has_independent_limit(
     rate_limited_client,
+    monkeypatch,
 ):
     client, _ = rate_limited_client
+    monkeypatch.setattr(
+        settings,
+        "LOGIN_ACCOUNT_LIMIT",
+        100,
+    )
 
     for _ in range(2):
         response = client.post(
@@ -645,3 +657,137 @@ def test_redis_internal_error_is_not_exposed(
 
         assert "Sensitive" not in response.text
         assert "internal Redis" not in response.text
+
+
+def test_unknown_account_login_attempts_share_normalized_account_limit(
+    rate_limited_client,
+):
+    client, _ = rate_limited_client
+
+    for email in (
+        "Unknown.User@Example.COM",
+        "unknown.user@example.com",
+        " UNKNOWN.USER@EXAMPLE.COM ",
+    ):
+        response = client.post(
+            "/auth/login",
+            json={
+                "email": email,
+                "password": "WrongPassword123!",
+                "remember_me": False,
+            },
+        )
+
+        assert response.status_code in (401, 429)
+
+    assert client.post(
+        "/auth/login",
+        json={
+            "email": "unknown.user@example.com",
+            "password": "WrongPassword123!",
+            "remember_me": False,
+        },
+    ).status_code == 429
+
+
+def test_google_account_linking_password_attempts_share_account_limit(
+    rate_limited_client,
+    monkeypatch,
+):
+    client, _ = rate_limited_client
+    monkeypatch.setattr(
+        settings,
+        "GOOGLE_LOGIN_IP_LIMIT",
+        100,
+    )
+    monkeypatch.setattr(
+        settings,
+        "GOOGLE_CHALLENGE_IP_LIMIT",
+        100,
+    )
+
+    email = "google-link-rate-limit@example.com"
+    registration = client.post(
+        "/auth/register",
+        json={
+            "full_name": "Google Link Rate Limit",
+            "email": email,
+            "password": "SecurePassword123!",
+        },
+    )
+    assert registration.status_code == 201
+
+    identity = GoogleIdentity(
+        subject="google-link-subject",
+        email=email,
+        full_name="Google Link Rate Limit",
+    )
+    monkeypatch.setattr(
+        "app.api.auth.verify_google_credential",
+        lambda credential: replace(
+            identity,
+            nonce=credential,
+        ),
+    )
+
+    statuses = []
+    for _ in range(3):
+        challenge = client.post("/auth/google/challenge")
+        assert challenge.status_code == 200
+        response = client.post(
+            "/auth/google",
+            json={
+                "credential": challenge.json()["nonce"],
+                "accepted_terms": False,
+                "link_password": "WrongPassword123!",
+            },
+        )
+        statuses.append(response.status_code)
+
+    assert statuses == [401, 401, 429]
+
+
+def test_forgot_password_unknown_accounts_share_normalized_limit(
+    rate_limited_client,
+):
+    client, _ = rate_limited_client
+
+    statuses = []
+    for email in (
+        "Unknown.Forgot@Example.COM",
+        "unknown.forgot@example.com",
+        "UNKNOWN.FORGOT@EXAMPLE.COM",
+    ):
+        response = client.post(
+            "/auth/forgot-password",
+            json={"email": email},
+        )
+        statuses.append(response.status_code)
+
+    assert statuses == [200, 200, 429]
+
+
+def test_reset_password_abuse_is_blocked_by_ip_limit(
+    rate_limited_client,
+):
+    client, _ = rate_limited_client
+
+    payload = {
+        "token": "A" * 43,
+        "new_password": "NewPassword123!",
+    }
+
+    assert client.post(
+        "/auth/reset-password",
+        json=payload,
+    ).status_code == 400
+    assert client.post(
+        "/auth/reset-password",
+        json=payload,
+    ).status_code == 400
+    assert_rate_limited(
+        client.post(
+            "/auth/reset-password",
+            json=payload,
+        )
+    )

@@ -1,10 +1,12 @@
+import logging
+
 from app.services.session_service import (
     create_auth_session,
     rotate_refresh_token,
     InvalidRefreshTokenError,
     revoke_auth_session,
 )
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from app.core.config import settings
@@ -26,6 +28,17 @@ from app.schemas.user import UserLogin
 from app.services.authentication_services import authenticate_user
 from app.models.user import User
 from app.schemas.user import GoogleLogin
+from app.schemas.user import ForgotPasswordRequest, ResetPasswordRequest
+from app.core.account_security import normalize_email, enforce_account_rate_limit
+from app.services.password_reset_service import (
+    create_password_reset_token,
+    reset_password,
+    InvalidPasswordResetTokenError,
+)
+from app.services.email_service import (
+    send_password_reset_email,
+    EmailDeliveryError,
+)
 
 from app.services.google_auth_service import (
     verify_google_credential,
@@ -53,6 +66,7 @@ from app.services.google_challenge_service import (
 
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
+logger = logging.getLogger(__name__)
 
 
 def create_login_response(
@@ -136,6 +150,12 @@ def login_user(
         limit=settings.LOGIN_IP_LIMIT,
         window_seconds=settings.LOGIN_IP_WINDOW_SECONDS,
     )
+    enforce_account_rate_limit(
+        email=str(credentials.email),
+        scope="login-account",
+        limit=settings.LOGIN_ACCOUNT_LIMIT,
+        window_seconds=settings.LOGIN_ACCOUNT_WINDOW_SECONDS,
+    )
 
     user = authenticate_user(
         db=db,
@@ -156,6 +176,100 @@ def login_user(
         response=response,
         remember_me=credentials.remember_me,
     )
+
+
+@router.post(
+    "/forgot-password",
+    dependencies=[Depends(require_trusted_origin)],
+)
+def forgot_password(
+    payload: ForgotPasswordRequest,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
+    enforce_ip_rate_limit(
+        request=request,
+        scope="forgot-password-ip",
+        limit=settings.FORGOT_PASSWORD_IP_LIMIT,
+        window_seconds=settings.FORGOT_PASSWORD_IP_WINDOW_SECONDS,
+    )
+    enforce_account_rate_limit(
+        email=str(payload.email),
+        scope="forgot-password-account",
+        limit=settings.FORGOT_PASSWORD_ACCOUNT_LIMIT,
+        window_seconds=settings.FORGOT_PASSWORD_ACCOUNT_WINDOW_SECONDS,
+    )
+
+    raw_token = create_password_reset_token(
+        db=db,
+        email=normalize_email(str(payload.email)),
+    )
+    if raw_token is not None:
+        background_tasks.add_task(
+            send_password_reset_email_safely,
+            to_email=normalize_email(str(payload.email)),
+            raw_token=raw_token,
+        )
+
+    return {
+        "message": (
+            "If an eligible account exists for that email, "
+            "password reset instructions have been sent."
+        )
+    }
+
+
+def send_password_reset_email_safely(
+    *,
+    to_email: str,
+    raw_token: str,
+) -> None:
+    try:
+        send_password_reset_email(
+            to_email=normalize_email(to_email),
+            raw_token=raw_token,
+        )
+    except EmailDeliveryError:
+        logger.warning("Password reset email delivery failed")
+
+
+@router.post(
+    "/reset-password",
+    dependencies=[Depends(require_trusted_origin)],
+)
+def reset_password_endpoint(
+    payload: ResetPasswordRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    enforce_ip_rate_limit(
+        request=request,
+        scope="reset-password-ip",
+        limit=settings.RESET_PASSWORD_IP_LIMIT,
+        window_seconds=settings.RESET_PASSWORD_IP_WINDOW_SECONDS,
+    )
+
+    try:
+        reset_password(
+            db=db,
+            raw_token=payload.token,
+            new_password=payload.new_password,
+        )
+    except InvalidPasswordResetTokenError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="The password reset link is invalid or has expired",
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+    return {
+        "message": "Your password has been reset. Please sign in again."
+    }
 @router.post(
     "/google",
     dependencies=[Depends(require_trusted_origin)],
@@ -190,6 +304,12 @@ def google_login(
         )
 
         if credentials.link_password is not None:
+            enforce_account_rate_limit(
+                email=identity.email,
+                scope="google-link-account",
+                limit=settings.LOGIN_ACCOUNT_LIMIT,
+                window_seconds=settings.LOGIN_ACCOUNT_WINDOW_SECONDS,
+            )
             user = link_google_account(
                 db=db,
                 identity=identity,

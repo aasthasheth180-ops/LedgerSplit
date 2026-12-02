@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
+from app.core.account_security import normalize_email
 from app.core.security import (
     generate_password_reset_token,
     hash_password_reset_token,
@@ -20,7 +21,7 @@ def create_password_reset_token(
     email: str,
 ) -> str | None:
 
-    normalized_email = email.strip().lower()
+    normalized_email = normalize_email(email)
 
     try:
         user = db.scalar(

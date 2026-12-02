@@ -203,6 +203,40 @@ class Settings:
 
             setattr(self, name, value)
 
+        # Local/configurable password recovery email delivery
+        self.SMTP_HOST = os.getenv("SMTP_HOST", "").strip()
+        self.SMTP_PORT = int(os.getenv("SMTP_PORT", "1025"))
+        self.SMTP_USERNAME = os.getenv("SMTP_USERNAME", "").strip()
+        self.SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
+        self.SMTP_USE_TLS = os.getenv(
+            "SMTP_USE_TLS", "false"
+        ).strip().lower() == "true"
+        self.SMTP_USE_SSL = os.getenv(
+            "SMTP_USE_SSL", "false"
+        ).strip().lower() == "true"
+        self.EMAIL_FROM_ADDRESS = os.getenv(
+            "EMAIL_FROM_ADDRESS",
+            "no-reply@ledgersplit.local",
+        ).strip()
+        self.PASSWORD_RESET_URL_BASE = os.getenv(
+            "PASSWORD_RESET_URL_BASE",
+            "http://localhost:5173/reset-password",
+        ).rstrip("/")
+
+        if not 1 <= self.SMTP_PORT <= 65535:
+            raise ValueError("SMTP_PORT must be between 1 and 65535")
+        if self.SMTP_USE_TLS and self.SMTP_USE_SSL:
+            raise ValueError("SMTP_USE_TLS and SMTP_USE_SSL cannot both be true")
+
+        # Safe non-authoritative Redis cache TTL
+        self.CACHE_TTL_SECONDS = int(
+            os.getenv("CACHE_TTL_SECONDS", "300")
+        )
+        if not 1 <= self.CACHE_TTL_SECONDS <= 3600:
+            raise ValueError(
+                "CACHE_TTL_SECONDS must be between 1 and 3600"
+            )
+
         # Trusted frontend origins
         self.TRUSTED_ORIGINS = [
             origin.strip()

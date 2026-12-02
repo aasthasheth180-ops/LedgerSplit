@@ -12,8 +12,23 @@ x-backend: &backend
     REDIS_SOCKET_TIMEOUT_SECONDS: "2"
     REDIS_MAX_CONNECTIONS: "20"
     REDIS_KEY_PREFIX: ledgersplit
+    SMTP_HOST: mailpit
+    SMTP_PORT: "1025"
+    SMTP_USERNAME: ""
+    SMTP_PASSWORD: ""
+    SMTP_USE_TLS: "false"
+    SMTP_USE_SSL: "false"
+    EMAIL_FROM_ADDRESS: no-reply@ledgersplit.local
+    PASSWORD_RESET_URL_BASE: http://localhost:8080/reset-password
 
 services:
+  mailpit:
+    image: axllent/mailpit:latest
+    ports:
+      - "127.0.0.1::1025"
+      - "127.0.0.1::8025"
+    restart: unless-stopped
+
   redis:
     image: redis:7.4-alpine
     command:
@@ -86,6 +101,7 @@ services:
       context: frontend
       args:
         VITE_GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+        VITE_API_BASE_URL: /api
     ports:
       - "127.0.0.1:8080:80"
     networks:

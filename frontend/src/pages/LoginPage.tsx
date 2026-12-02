@@ -326,9 +326,12 @@ export default function LoginPage() {
                 Password
               </label>
 
-              <span className="text-xs text-[#4a7856] dark:text-[#a4d6ae]">
+              <Link
+                to="/forgot-password"
+                className="text-xs text-[#4a7856] hover:underline dark:text-[#a4d6ae]"
+              >
                 Forgot password?
-              </span>
+              </Link>
             </div>
 
             <div className="relative">

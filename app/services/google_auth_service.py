@@ -4,6 +4,7 @@ from google.auth import exceptions
 from google.auth.transport import requests
 from google.oauth2 import id_token
 from pydantic import EmailStr, TypeAdapter, ValidationError
+from app.core.account_security import normalize_email
 
 from app.core.config import settings
 
@@ -67,7 +68,8 @@ def verify_google_credential(
     try:
         email = str(
             TypeAdapter(EmailStr).validate_python(email)
-        ).strip().lower()
+        )
+        email = normalize_email(email)
 
     except ValidationError as exc:
         raise InvalidGoogleCredentialError() from exc
