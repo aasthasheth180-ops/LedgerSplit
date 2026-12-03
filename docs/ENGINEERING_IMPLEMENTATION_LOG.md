@@ -34,3 +34,11 @@ These records describe AI-assisted changes in the workspace.
 - Added `**/secrets.env` to `.dockerignore` so backend Docker builds exclude generated Kubernetes credentials from their build context. The existing Dockerfile copies selected directories and files. The audit found a context exposure path without observing a leaked image or log.
 - Added timeout and ref-based cancellation to the existing secret scan workflow. Corrected the progress wording to distinguish the ASGI proxy tests from live Nginx verification.
 - Repeated the 111 focused backend tests and 119 frontend tests. Repeated the offline Kustomize, Compose and whitespace checks. Ran `python -m alembic heads` and observed one head. No database connection was needed for that command.
+
+## Hosted corrective work
+
+- Added a checked Gitleaks download digest from its official release. Required dependency, image and manifest scans retain failing exit codes.
+- Made the Google and Redis configuration tests self-contained after the first service-backed run found environment-dependent failures. The test assertions remain unchanged.
+- Added real proxy rate-limit, failed migration, isolated restore and Redis/Kafka outage checks to the disposable smoke harness. Added a hosted Locust baseline stage.
+- Added `scripts/k8s_monitoring.py`, the monitoring overlay and a label-free worker heartbeat gauge. The overlay supplies an existing Grafana dashboard and a Jaeger OTLP path. Verification checks two API targets, five worker targets, dashboard provisioning and exported traces. Its UI access is through loopback port forwarding.
+- Verified 182 local focused tests and statically validated 46 monitoring-profile objects. Hosted results for the additions remain pending.

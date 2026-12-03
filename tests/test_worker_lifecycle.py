@@ -1,7 +1,25 @@
 import signal
 from unittest.mock import Mock
 
+from app.core import worker_lifecycle
 from app.core.worker_lifecycle import WorkerLifecycle
+
+
+def test_worker_scrape_reports_heartbeat_without_labels(monkeypatch, tmp_path):
+    monkeypatch.setenv("WORKER_HEARTBEAT_PATH", str(tmp_path / "heartbeat"))
+    monkeypatch.setenv("WORKER_METRICS_PORT", "9101")
+    registries = []
+
+    def capture_server(port, *, addr, registry):
+        assert (port, addr) == (9101, "0.0.0.0")
+        registries.append(registry)
+
+    monkeypatch.setattr(worker_lifecycle, "start_http_server", capture_server)
+    lifecycle = WorkerLifecycle()
+    sample = "ledgersplit_worker_heartbeat_healthy"
+    assert registries[0].get_sample_value(sample) == 0
+    lifecycle.mark_progress()
+    assert registries[0].get_sample_value(sample) == 1
 
 
 def test_worker_initially_running():

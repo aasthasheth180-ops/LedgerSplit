@@ -50,3 +50,4 @@ data:
 
   WORKER_HEARTBEAT_PATH: "/tmp/ledgersplit-heartbeat"
   WORKER_HEARTBEAT_MAX_AGE_SECONDS: "180"
+  WORKER_METRICS_PORT: "9101"

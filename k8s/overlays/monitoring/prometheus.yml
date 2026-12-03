@@ -16,3 +16,16 @@ scrape_configs:
         action: keep
       - source_labels: [__meta_kubernetes_pod_name]
         target_label: pod
+  - job_name: ledgersplit-workers
+    kubernetes_sd_configs:
+      - role: pod
+        namespaces:
+          own_namespace: true
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_label_app, __meta_kubernetes_pod_container_port_name]
+        regex: (document-worker|reminder-worker|reconciliation-worker|kafka-relay|kafka-consumer);metrics
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+      - source_labels: [__meta_kubernetes_pod_label_app]
+        target_label: worker

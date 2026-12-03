@@ -104,7 +104,7 @@ jobs:
 
   kubernetes:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
         with: {persist-credentials: false}
@@ -144,15 +144,20 @@ jobs:
           kubectl --context kind-ledgersplit-ci wait node --all --for=condition=Ready --timeout=240s
           kind load docker-image --name ledgersplit-ci ledgersplit-backend:"$GITHUB_SHA" ledgersplit-frontend:"$GITHUB_SHA"
       - name: Validate server schema and deploy behind migration gates
+        id: deployment
         run: |
           kubectl --context kind-ledgersplit-ci create namespace ledgersplit-ci
           kubectl --context kind-ledgersplit-ci apply --dry-run=server --validate=strict -k k8s/overlays/ci
           python -m scripts.generate_k8s_secrets --environment ci
           python -m scripts.k8s_deploy --profile ci --context kind-ledgersplit-ci --image-tag "$GITHUB_SHA" --secret-file k8s/overlays/ci/secrets.env
-          python -m scripts.k8s_smoke
+      - name: Verify NetworkPolicy, workers and database recovery
+        run: python -m scripts.k8s_smoke
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        if: always() && steps.deployment.outcome == 'success'
+        id: browser_tools
         with: {node-version: '24.13.0', cache: npm, cache-dependency-path: frontend/package-lock.json}
       - name: Exercise real desktop and mobile browser flows
+        if: always() && steps.browser_tools.outcome == 'success'
         working-directory: frontend
         env:
           TEST_BROWSER_BASE_URL: http://localhost:8080
@@ -167,6 +172,19 @@ jobs:
           trap 'kill "$forward_pid" 2>/dev/null || true' EXIT
           curl --fail --silent --show-error --retry 10 --retry-connrefused http://localhost:8080/api/health/ready >/dev/null
           npm exec -- playwright test --trace off
+      - name: Verify isolated Prometheus, Grafana and Jaeger
+        if: always() && steps.deployment.outcome == 'success'
+        run: python -m scripts.k8s_monitoring
+      - name: Measure hosted synthetic baseline
+        if: always() && steps.deployment.outcome == 'success'
+        run: |
+          python -m pip install -r requirements-load.txt
+          kubectl --context kind-ledgersplit-ci -n ledgersplit-ci port-forward svc/frontend 8080:80 >/tmp/ledgersplit-load-forward.log 2>&1 &
+          forward_pid=$!
+          trap 'kill "$forward_pid" 2>/dev/null || true' EXIT
+          curl --fail --silent --show-error --retry 10 --retry-connrefused http://localhost:8080/api/health/ready >/dev/null
+          locust -f scripts/locustfile.py --headless --host http://localhost:8080 --users 3 --spawn-rate 1 --run-time 45s --csv /tmp/ledgersplit-baseline
+          python -m scripts.locust_summary /tmp/ledgersplit-baseline_stats.csv | tee ci-report/baseline.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with: {name: 'images-${{ github.sha }}', path: ci-report, retention-days: 3, if-no-files-found: ignore}

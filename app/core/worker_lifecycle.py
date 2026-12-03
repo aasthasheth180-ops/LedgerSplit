@@ -3,6 +3,10 @@ import signal
 import time
 from pathlib import Path
 
+from prometheus_client import CollectorRegistry, Gauge, start_http_server
+
+from app.core.worker_health import is_worker_healthy
+
 
 class WorkerLifecycle:
     def __init__(self):
@@ -20,6 +24,15 @@ class WorkerLifecycle:
 
         if self._heartbeat_path is not None:
             self._heartbeat_path.unlink(missing_ok=True)
+
+        metrics_port = os.environ.get("WORKER_METRICS_PORT")
+        if metrics_port and self._heartbeat_path:
+            max_age = float(os.environ.get("WORKER_HEARTBEAT_MAX_AGE_SECONDS", "180"))
+            registry = CollectorRegistry()
+            heartbeat = Gauge("ledgersplit_worker_heartbeat_healthy",
+                              "Whether this worker has recently completed a cycle", registry=registry)
+            heartbeat.set_function(lambda: int(is_worker_healthy(self._heartbeat_path, max_age)))
+            start_http_server(int(metrics_port), addr="0.0.0.0", registry=registry)
 
     @property
     def stopping(self) -> bool:

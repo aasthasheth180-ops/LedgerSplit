@@ -54,6 +54,9 @@ spec:
                   name: ledgersplit-secrets
                   key: DATABASE_URL
 
+          ports:
+            - name: metrics
+              containerPort: 9101
           resources:
             requests:
               cpu: "25m"
@@ -136,6 +139,9 @@ spec:
                   name: ledgersplit-secrets
                   key: DATABASE_URL
 
+          ports:
+            - name: metrics
+              containerPort: 9101
           resources:
             requests:
               cpu: "100m"
@@ -219,6 +225,9 @@ spec:
                   name: ledgersplit-secrets
                   key: DATABASE_URL
 
+          ports:
+            - name: metrics
+              containerPort: 9101
           resources:
             requests:
               cpu: "50m"
@@ -304,6 +313,9 @@ spec:
                   name: ledgersplit-secrets
                   key: DATABASE_URL
 
+          ports:
+            - name: metrics
+              containerPort: 9101
           resources:
             requests:
               cpu: "50m"
@@ -389,6 +401,9 @@ spec:
                   name: ledgersplit-secrets
                   key: DATABASE_URL
 
+          ports:
+            - name: metrics
+              containerPort: 9101
           resources:
             requests:
               cpu: "50m"

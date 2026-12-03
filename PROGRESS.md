@@ -13,7 +13,11 @@ Current evidence includes 111 focused backend tests and 119 frontend tests, all 
 
 The approved [publication checkpoint](docs/GIT_PUBLICATION_PLAN.md) was pushed at `1ee32f556e7a8228151b2583f8c5d61dd2f5a2bc`. [Secret Security Scan](https://github.com/aasthasheth180-ops/LedgerSplit/actions/runs/47033476992) passed. The [first LedgerSplit CI run](https://github.com/aasthasheth180-ops/LedgerSplit/actions/runs/47033477331) passed frontend checks and built both images. Backend lint found ten undefined references in an unused test-file helper, before Docker OCR and regression. The image scan reported 84 OS findings and 7 Python findings, before kind startup.
 
-The corrective batch removes the unused helper while preserving its six neighboring tests, updates dependencies with available fixes and adds a same-origin hosted Playwright step. Required security scans still fail their job on findings. They run after the synthetic acceptance exercises so a finding does not suppress the runtime evidence. The corrected hosted results remain pending.
+The corrective batch removed the unused helper while preserving its six neighboring tests, updated dependencies with available fixes and added a same-origin hosted Playwright step. Required security scans still fail their job on findings. They run after the synthetic acceptance exercises so a finding does not suppress the runtime evidence.
+
+The [second hosted run](https://github.com/aasthasheth180-ops/LedgerSplit/actions/runs/47034400734) passed real service setup, both Alembic migration paths and the Python dependency audit. Docker builds, disposable kind with Calico, API and worker rollouts, backend and database restarts, unauthorized network access rejection, and all five Playwright tests passed. Frontend regression passed. Backend regression finished with 901 passes, 14 failures, zero skips and two warnings. Thirteen failures came from a missing synthetic Google client configuration and one from a missing Redis URL in a config test. The affected tests now supply their own configuration.
+
+Trivy retained a failing gate. The run reported 83 OS and five Python findings in the backend image, 13 high findings in the frontend image, and Kubernetes configuration findings. Available dependency fixes and the exact remaining scan source require follow-up. New monitoring, failed-migration, spoofing, dependency recovery, backup and load steps await hosted execution.
 
 # Phase 7 local implementation
 

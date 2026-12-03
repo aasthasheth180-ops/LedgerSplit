@@ -1,3 +1,4 @@
+import os
 from uuid import uuid4
 
 from locust import HttpUser, task, between
@@ -9,14 +10,16 @@ class LedgerSplitUser(HttpUser):
     wait_time = between(1, 3)
 
     def on_start(self):
-        if self.host.rstrip("/") != "http://localhost:8081":
+        origin = self.host.rstrip("/")
+        hosted = os.environ.get("GITHUB_ACTIONS") == "true" and origin == "http://localhost:8080"
+        if origin != "http://localhost:8081" and not hosted:
             raise StopUser()
 
         self.email = f"load_{uuid4().hex}@example.com"
         self.password = "LoadTestPassword123!"
 
         self.client.headers.update({
-            "Origin": "http://localhost:8081"
+            "Origin": origin
         })
 
         response = self.client.post(

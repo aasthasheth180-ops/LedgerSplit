@@ -20,4 +20,4 @@
 | Concurrent writes and repeated settlement | Exact post-run balances, no duplicate settlement and matching audit entries |
 | Alerts and proxy boundary | Trigger and resolve alerts at each outage. Record scrape targets, firing state, recovery and sanitized trace correlation. Verify forged forwarding and direct bypass attempts |
 
-The smoke harness defines selected restart checks for disposable hosted CI. Full fault injection, backup restore and current latency measurements have yet to run.
+Hosted run [47034400734](https://github.com/aasthasheth180-ops/LedgerSplit/actions/runs/47034400734) verified worker and backend rollouts, rollback, PostgreSQL restart and synthetic group persistence. The next run adds an isolated dump and restore, concurrent duplicate group requests during Redis and Kafka interruption, outbox drain verification and a three-user, 45-second Locust baseline. Record that baseline before selecting any optimization. The smoke test does not establish general capacity or production recovery.

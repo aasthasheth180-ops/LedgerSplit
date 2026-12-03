@@ -3,6 +3,7 @@ kind: Kustomization
 namespace: ledgersplit-local
 resources:
   - resources.yaml
+  - dashboards-and-traces.yaml
 configMapGenerator:
   - name: ledgersplit-prometheus
     files:

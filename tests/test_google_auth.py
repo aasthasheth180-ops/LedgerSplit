@@ -15,6 +15,14 @@ from app.services.google_auth_service import (
 
 
 @pytest.fixture
+def google_client_config(monkeypatch):
+    monkeypatch.setattr(settings, "GOOGLE_CLIENT_ID", "synthetic.apps.googleusercontent.com")
+
+
+pytestmark = pytest.mark.usefixtures("google_client_config")
+
+
+@pytest.fixture
 def google_identity(monkeypatch):
     identity = GoogleIdentity(
         subject="google-test-subject-001",

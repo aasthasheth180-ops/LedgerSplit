@@ -75,6 +75,7 @@ def test_rate_limiting_requires_redis(monkeypatch):
 def test_rate_limiting_enabled_with_redis(monkeypatch):
     monkeypatch.setenv("REDIS_ENABLED", "true")
     monkeypatch.setenv("RATE_LIMIT_ENABLED", "true")
+    monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:6379/15")
 
     config = Settings()
 

@@ -97,9 +97,12 @@ def main():
     parser.add_argument("profiles", nargs="*", default=["local", "ci"])
     args = parser.parse_args()
     for profile in args.profiles:
-        objects = render(profile)
         if profile == "monitoring":
-            objects += render("local")
+            from scripts.k8s_monitoring import monitoring_objects
+
+            objects = render("local") + monitoring_objects("ledgersplit-local")
+        else:
+            objects = render(profile)
         validate(objects)
         print(f"{profile}: validated {len(objects)} objects")
     for path in (ROOT / "k8s").rglob("*"):
