@@ -1,0 +1,189 @@
+# Engineering Incident Journal
+
+Record meaningful incidents as they arise. Use the sections below for each entry. Separate measurements, hypotheses, and confirmed causes. Update the entry when new evidence changes the diagnosis. Use synthetic data and redact credentials, personal information, and financial records.
+
+## Incident 001 — Insufficient sustained memory for local Kubernetes
+
+**Recorded** 2026-12-02
+
+**Status** Kubernetes startup paused at preflight. The cluster was never started.
+
+### 1. Problem and symptoms
+
+Phase 8 calls for a single-node Docker Desktop kind cluster alongside isolated Compose dependencies. On a laptop with about 16 GB of installed RAM, Windows was already under pressure. The owner reported roughly 90% memory use, 1.6 GB available, and 1.35 GB attributed to VmmemWSL in Task Manager. Those were owner observations at a different time from the terminal samples.
+
+### 2. Relevant messages
+
+Docker Desktop reported `State: disabled`, `Mode: kind`, `Node Count: 1`, `Progress Message: Kubernetes is stopped`, and `Error: None`. There was no Kubernetes startup error, pod eviction, or out-of-memory event to diagnose. An earlier sandboxed Windows CIM query returned `Access denied`. An approved read-only rerun obtained the memory measurements.
+
+### 3. Concepts involved
+
+- **Host and guest memory.** Windows, the WSL 2 Linux VM, and containers report memory at different layers. Container statistics do not capture every allocation in the VM or on the host. Summing container readings cannot predict exactly how much Windows will reclaim.
+- **Working sets, page cache, and reclamation.** Kernels use memory for running processes and cached file data. Stopping a process may release pages inside the guest before the host reports more capacity. Concurrent allocations elsewhere can also change the host reading. WSL has configurable memory-reclaim behavior. The corresponding settings were not inspected for this incident. [Microsoft WSL configuration reference](https://learn.microsoft.com/en-us/windows/wsl/wsl-config)
+- **Scheduling and enforcement.** Kubernetes uses resource requests when deciding whether a pod fits. Memory limits constrain containers at runtime and can lead to an OOM kill. Node allocatable memory and Windows headroom answer different questions. A single node still runs the control plane and system workloads alongside the application. [Kubernetes resource management](https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/)
+- **Capacity versus persistence.** Stopping a container releases its running workload. Named volumes persist independently, so memory preflight does not require deleting stored data.
+
+### 4. Initial hypotheses
+
+1. Existing LedgerSplit containers contributed enough to pressure that stopping them might leave room for the reduced profile.
+2. WSL guest memory or cache could be reclaimed gradually, so one immediate reading might understate the recovered headroom.
+3. Host activity or other allocations could consume the initial gain. A sequence of host readings would help distinguish a stable improvement from a temporary one.
+
+### 5. Investigation procedure
+
+1. Measure Windows available physical memory and record Docker’s Linux VM capacity.
+2. Sample running containers to identify the largest LedgerSplit workloads. Confirm Kubernetes is disabled before measuring.
+3. Stop only running containers in the three explicitly authorized LedgerSplit Compose projects. Leave containers, configuration, and volumes in place.
+4. Sample Windows memory four times at five-second intervals, then take a later spot reading. Verify the cluster state, existing data volumes, and Git index.
+
+### 6. Commands and arguments
+
+| Command | Purpose and arguments |
+| --- | --- |
+| `Get-CimInstance Win32_OperatingSystem` | Reads operating-system counters. `FreePhysicalMemory` is reported in KiB, so dividing by 1024 gives MiB. |
+| `docker info --format '{{.NCPU}} {{.MemTotal}} {{.OSType}}'` | Prints only Docker-visible CPUs, memory in bytes, and OS type. `--format` avoids a broad engine information dump. |
+| `docker stats --no-stream --format '{{.Name}} {{.MemUsage}}'` | Takes one sample and prints container names, usage, and the displayed limit. |
+| `docker desktop kubernetes status` | Reads the Desktop-managed cluster status and provisioner. |
+| `docker ps -q --filter "label=com.docker.compose.project=$project"` | Selects only running container IDs for a specified Compose project. `-q` prints IDs for passing to the next command. |
+| `docker stop @ids` | Passes the selected IDs as separate PowerShell arguments and stops those containers. The audit used `ledgersplit-load`, `ledgersplit-monitoring`, and `ledgersplit` as project filters. |
+| `Start-Sleep -Seconds 5` | Adds five seconds between host samples to observe short-term reclamation and fluctuations. |
+| `docker volume ls --format '{{.Name}}' --filter label=com.docker.compose.project=ledgersplit` | Lists only volume names belonging to the base project. |
+| `git --no-optional-locks status --short --branch` and `git diff --cached --name-only` | Check the branch, existing workspace changes, and staged paths. The preflight did not stage any files. |
+
+### 7. Root cause and confidence
+
+**Verified blocker:** Windows did not have sustained available RAM for the planned local stack. The laptop had **947 MiB** available just before stopping the services. The four post-stop readings were **1,266, 1,271, 1,231, and 1,175 MiB**. A later reading fell to **764 MiB** while Kubernetes remained disabled. Before shutdown, the Kafka container alone used about **506 MiB**. Docker reported about **7.42 GiB** of VM capacity, which is a separate measure from currently available Windows RAM.
+
+A subsequent read-only sample reported 2,492 MiB available out of 15,690 MiB visible to Windows. That single sample does not establish sustained headroom. No cluster startup was attempted.
+
+**Unconfirmed underlying cause:** The investigation did not attribute the final decline to a specific process, WSL cache, or a memory leak. No cluster was started, so no measurement establishes the cluster’s actual startup peak. The **2.5–3 GiB** headroom figure is a planning estimate for a reduced-profile trial, subject to actual startup measurements.
+
+### 8. Alternatives and tradeoffs
+
+- **Run the environments sequentially.** This removes workload overlap and preserves data, but the observed stop did not free enough sustained memory by itself.
+- **Reduce the first startup profile.** Single replicas and deferred optional monitoring lower initial demand. The required dependencies and control plane still consume memory. Aggressive limits can cause restarts instead of saving a successful run.
+- **Run dependencies inside Kubernetes.** This can simplify networking, at the cost of adding storage and recovery work. It does not remove the dependency workloads from the laptop.
+- **Change Docker Desktop or WSL memory settings.** A different cap or reclaim policy could change memory behavior, but configuration changes affect the runtime and may require a restart. Those changes need separate approval and measurements.
+
+### 9. Selected response
+
+Pause cluster startup under the owner’s memory condition. Leave the authorized LedgerSplit services stopped for the preflight and use fresh measurements before attempting the reduced profile. This protects the existing data and avoids turning a capacity warning into an uncontrolled restart or paging experiment.
+
+### 10. Code and configuration changes
+
+The intervention changed only the running state of the selected LedgerSplit containers. It did not change application code, Compose configuration, Docker Desktop resource allocation, or WSL settings. This journal records the incident.
+
+### 11. Verification
+
+- Repeated host readings confirmed that the initial increase was temporary.
+- Docker Desktop still reported Kubernetes disabled.
+- The PostgreSQL, Redis, and Kafka named volumes were present after the stop.
+- The Git index was empty and the pre-existing workspace changes were preserved.
+- Kubernetes startup, rollout, and application recovery were outside this preflight and remain unverified.
+
+### 12. Prevention
+
+Measure host headroom over several samples before starting a new environment. Budget for startup spikes as well as steady usage, and schedule image builds, monitoring, and replica scaling separately on constrained laptops. Record host RAM, Docker capacity, container usage, and eventually Kubernetes node allocatable memory as separate readings. Use scoped stop commands for a pause and keep data recovery separate from resource management.
+
+### 13. Beginner-friendly explanation
+
+Docker runs the Linux services inside a VM on Windows. Kubernetes adds more programs there to schedule and supervise the services. The memory numbers come from different layers, so closing the containers can reduce Linux’s workload without immediately giving the same amount of memory back to Windows. We checked several times. The available space briefly rose, then dropped again, so we paused before adding more load.
+
+### 14. Interview questions and answers
+
+**How do Kubernetes memory requests and limits differ?** A request informs scheduling. A limit constrains runtime memory use. A pod can fit by its request and still encounter memory pressure when it starts doing work.
+
+**What is the difference between an OOM kill and an eviction?** An OOM kill terminates a process when the kernel cannot satisfy an allocation under a memory constraint. An eviction is a kubelet action to remove a pod, for example when the node is under resource pressure. In this incident, neither occurred.
+
+**Why might Docker report less usage while Windows availability improves only briefly?** Container accounting covers one layer. VM-level caches, kernel use, reclaim timing, and other host allocations also affect the Windows measurement. Comparing several timestamped samples helps avoid attributing a change without evidence.
+
+**Why stop containers instead of deleting volumes during a capacity investigation?** The workload’s memory and the volume’s persisted data serve different purposes. Stopping isolates the running workload’s effect while preserving the ability to restart and recover.
+
+### 15. Independent exercise
+
+Take six read-only samples, five seconds apart, with the system in its current state. Record Docker capacity separately and list the top two LedgerSplit containers if any are running. Compare the minimum and maximum host readings. Write one sentence describing what the measurements establish and one sentence naming something they cannot establish. This exercise requires no startup, shutdown, or configuration change.
+
+```powershell
+1..6 | ForEach-Object {
+    $memoryKiB = (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory
+    [pscustomobject]@{
+        Time = Get-Date -Format 'HH:mm:ss'
+        AvailableMiB = [math]::Round($memoryKiB / 1024)
+    }
+    if ($_ -lt 6) { Start-Sleep -Seconds 5 }
+}
+docker info --format '{{.MemTotal}}'
+docker stats --no-stream --format '{{.Name}} {{.MemUsage}}'
+```
+
+## Incident 2 — Windows pytest temporary directory denied
+
+1. **Problem.** Focused backend tests reached the first temporary-file fixture and stopped during setup.
+2. **Error.** `PermissionError: [WinError 5] Access is denied` while scanning pytest's per-user temporary root. Pytest also warned about creating its cache.
+3. **Concepts.** Filesystem access controls, sandbox boundaries, test fixture setup and test report provenance.
+4. **Hypotheses.** The secret generator could have rejected input, or pytest could have lacked permission to create its fixture.
+5. **Investigation.** Reran with first-error output and followed the traceback to `os.scandir` during `tmp_path` setup.
+6. **Commands.** `python -m pytest -q -x --tb=short ...` stops at the first failed setup and shortens the traceback. The retry used `-p no:cacheprovider` and `--basetemp` with a fresh GUID-derived path under the workspace virtual environment.
+7. **Verified cause.** Pytest could not enumerate its default temporary root under the execution permissions. The test body never ran.
+8. **Alternatives.** A dedicated writable workspace path isolates fixtures. Changing Windows permissions would affect a wider area.
+9. **Selected solution.** Used a fresh workspace path with the approved execution permissions.
+10. **Changes.** Only the invocation changed. Test fixtures and product code were preserved.
+11. **Verification.** The original focused list passed all 103 tests after the retry.
+12. **Prevention.** Use fresh, verified workspace paths for test fixtures. Pytest may replace an explicitly supplied existing base directory.
+13. **Beginner explanation.** The test runner could not set up its scratch space, so it never reached the code it was supposed to test.
+14. **Interview Q&A.** How do you spot a fixture failure? Look for errors during setup and the last system call in the traceback.
+15. **Exercise.** Run a small pytest test using `tmp_path` twice with distinct fresh base directories and inspect the generated paths.
+
+## Incident 3 — Group update read before assignment
+
+1. **Problem.** Source review found an unconditional read of the local `group` variable in the group update path.
+2. **Error.** The pre-fix source would raise `UnboundLocalError` on that path. No live HTTP failure was captured.
+3. **Concepts.** Definite assignment, transaction locking, authorization and rollback.
+4. **Hypotheses.** The existing code may have dropped a lookup or moved it below the first read.
+5. **Investigation.** Traced group update from the route through membership authorization and compared it with the existing group locking helper.
+6. **Commands.** `rg -n 'update_group|lock_group' app` locates the related symbols and shows line numbers. The focused pytest command runs the group edit regression alongside proxy tests.
+7. **Verified cause.** The local variable was read before the update service assigned it. History would be needed to identify when the lookup disappeared.
+8. **Alternatives.** An unlocked read would supply the object but leave a gap between checking and writing. Reusing the row lock keeps the read within the transaction.
+9. **Selected solution.** Load through `lock_group` before reading group state and performing the owner check.
+10. **Changes.** Updated `app/services/group_service.py` and added `tests/test_group_edit_checkpoint.py`.
+11. **Verification.** Focused owner-success and nonowner-rollback assertions passed. Live browser verification remains pending.
+12. **Prevention.** Keep strict undefined-name checks and cover entry points for both allowed and denied mutations.
+13. **Beginner explanation.** Before changing a group, the program must fetch it, reserve the row for the transaction, and check who is making the request.
+14. **Interview Q&A.** Why lock before checking? The same transaction can validate and mutate a stable row while competing writers wait.
+15. **Exercise.** In an isolated fixture, compare simultaneous updates with and without a row lock and observe which transaction waits.
+
+## Incident 4 — Frontend matcher unavailable
+
+1. **Problem.** The new Financial History test located its content and then failed its assertion.
+2. **Error.** `Error: Invalid Chai property: toBeVisible`.
+3. **Concepts.** Test framework extension, dependency configuration and DOM assertions.
+4. **Hypotheses.** The element could have been missing, or the matcher could have been unavailable.
+5. **Investigation.** Checked the reported expression and the assertion patterns in the existing frontend tests.
+6. **Commands.** `npm.cmd --prefix frontend run test` runs the existing Vitest script with the frontend package as its working project.
+7. **Verified cause.** The matcher was unavailable in the configured runner. The DOM query had returned an element.
+8. **Alternatives.** Add a project-wide matcher extension or use the existing runner's supported assertions.
+9. **Selected solution.** Assert that the queried DOM elements are present with the built-in matcher.
+10. **Changes.** Updated assertions in `FinancialAuditPage.test.tsx`; no product or dependency changes were needed.
+11. **Verification.** The final full frontend run passed all 119 tests.
+12. **Prevention.** Check the repository's test setup before using optional matchers.
+13. **Beginner explanation.** The test runner understood how to find the element but did not recognize the particular assertion method.
+14. **Interview Q&A.** How do you distinguish a test setup failure from a product failure? Trace which expression failed and identify whether the runner reached the product assertion.
+15. **Exercise.** Use the existing runner to assert an accessible option appears after selection, then change its label temporarily in the test fixture to see the query fail.
+
+## Incident 5 — Generated Kubernetes credentials could enter a Docker build context
+
+1. **Problem.** The pre-publication review found a path from a local generated file to the backend Docker build context.
+2. **Error.** No build error or disclosure was observed. This was a source-level finding.
+3. **Concepts.** Build context, secret management, least privilege and defense in depth.
+4. **Hypotheses.** The file could be excluded by Git, by Docker, or by both.
+5. **Investigation.** Compared the generator's output name with the Git exclusions, the Docker context rules and the backend Dockerfile's selective copies.
+6. **Commands.** `git check-ignore k8s/overlays/local/secrets.env` checks Git's path rules. `Get-Content .dockerignore` checks rules for build context packaging.
+7. **Verified cause.** The generated name matched the Git rules and fell outside the existing Docker rules. A generated file could therefore be available to a build context.
+8. **Alternatives.** Generate secrets outside the context, narrow the build context or exclude the exact generated filename.
+9. **Selected solution.** Exclude the generated filename at any depth while retaining the public example.
+10. **Changes.** Added `**/secrets.env` to `.dockerignore`.
+11. **Verification.** Reviewed the filename and rule statically. An image build was deferred under the local resource constraint.
+12. **Prevention.** Review both Git and build-context rules when adding secret-generation paths.
+13. **Beginner explanation.** Git and Docker package files for different purposes. Each has its own exclusion list.
+14. **Interview Q&A.** Can a file be outside Git but inside a Docker build context? Yes. The tools select their input independently.
+15. **Exercise.** Compare Git and Docker ignore rules for a fictitious credential filename on paper and name where each rule takes effect.

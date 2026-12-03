@@ -1,0 +1,23 @@
+# Reliability checkpoint
+
+[The earlier load study](PERFORMANCE.md) supplies historical observations. It used a different application and workload state. A fresh baseline and repeat are needed before comparing performance of the current checkpoint.
+
+## Measurement protocol
+
+1. After runtime approval, use only the isolated synthetic load environment. Record the tested Git SHA, image identities, resource limits, pool settings, dependencies, workload and ramp duration. Measure host and container memory before starting.
+2. Warm the application. Run repeatable steady-state loads plus a separate shared-group write contention trial. Export Locust with `--csv <new-run-prefix>` and report `python -m scripts.locust_summary <new-run-prefix>_stats.csv`. Use matching duration, users, arrival rates and synthetic fixture sizes for comparisons.
+3. Correlate p50/p95/p99, requests per second and error rate with CPU, memory, SQL pool waits and broker backlog. Inspect PostgreSQL query plans on isolated fixtures for group balances, outbox selection and reconciliation. Use read-only `EXPLAIN` first. Measure connection demand across replicas and workers before changing pool limits. Check Redis hit/miss behavior, expiry and fallbacks.
+4. Verify balance invariants, duplicate handling and authorization after every experiment. Change one variable at a time. Leave existing CSVs and data untouched.
+
+## Recovery verification
+
+| Exercise | Evidence to collect |
+| --- | --- |
+| API and worker restart | Readiness transition, session and ledger persistence, resumed work and no extra financial effects |
+| PostgreSQL outage and restore | Readiness drops and writes fail atomically. Restore a dump into a fresh synthetic database and run Alembic checks and reconciliation there |
+| Redis outage | Existing fallback and recovery behavior, with expired sessions still rejected |
+| Kafka outage | Outbox remains in PostgreSQL, backlog clears after recovery, duplicate delivery stays idempotent |
+| Concurrent writes and repeated settlement | Exact post-run balances, no duplicate settlement and matching audit entries |
+| Alerts and proxy boundary | Trigger and resolve alerts at each outage. Record scrape targets, firing state, recovery and sanitized trace correlation. Verify forged forwarding and direct bypass attempts |
+
+The smoke harness defines selected restart checks for disposable hosted CI. Full fault injection, backup restore and current latency measurements have yet to run.

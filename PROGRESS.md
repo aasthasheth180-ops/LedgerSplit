@@ -1,3 +1,18 @@
+# Phases 8–11 implementation checkpoint
+
+Starting commit `1c5ac99315abfdd92fbaceae531cb2c9b20969aa` on `feature/ledgersplit-v2`. The historical verified baseline is 822 backend and 118 frontend tests. The existing Phase 8A–8G.1 work remains in the workspace.
+
+- **Phase 8.** Added authenticated forwarding, reduced-resource overlays, namespace-scoped Prometheus discovery, ordered migration and topic initialization, static validation and a disposable-cluster smoke harness. Targeted tests exercise the backend proxy middleware in-process. Live Nginx forwarding, policy enforcement, all workload routes, monitoring stack integration and the complete Kubernetes acceptance suite remain open.
+- **Phase 9.** Added a GitHub Actions workflow for service-backed tests, frontend checks, build artifacts, security checks and an isolated kind cluster. Hosted execution awaits Git checkpoint approval. A passing workflow and scanner reports are still required.
+- **Phase 10.** Fixed group edits to use the locked group object and added owner-scoped audit and reconciliation views using the existing report authorization. Full browser and responsive acceptance remain open.
+- **Phase 11.** Added a Locust aggregate reporting tool and a companion recovery checklist. Current load comparison, query and pool analysis under load, live failure injection and isolated restore evidence remain open.
+
+Local and hosted Kubernetes were intentionally left unstarted. Host samples ranged from 764 MiB to 2,492 MiB available after stopping the Docker services. The isolated in-cluster dependencies in the existing manifests are used for the disposable CI profile. Local cluster startup and any local hybrid runtime evaluation still require approval and a fresh memory check. See [the engineering implementation log](docs/ENGINEERING_IMPLEMENTATION_LOG.md) for test commands and [the incident journal](docs/ENGINEERING_INCIDENT_JOURNAL.md) for diagnostic evidence.
+
+Current evidence includes 111 focused backend tests and 119 frontend tests, all passing with zero skips, plus frontend lint, typecheck and build. All four applicable Compose configuration checks passed. The full real-service backend regression and database-backed migration consistency checks remain pending.
+
+The pre-publication audit repeated those focused and frontend checks, verified one Alembic head and confirmed the public repository can use standard hosted runners. See the [publication plan](docs/GIT_PUBLICATION_PLAN.md) for the exact proposed files, commit messages and open verification risks. The index is empty and publication is awaiting approval.
+
 # Phase 7 local implementation
 
 Starting checkpoint: `01d821307ea2b7449424909bd7dec1a61c71e165` on `feature/ledgersplit-v2`.
