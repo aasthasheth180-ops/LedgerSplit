@@ -206,7 +206,7 @@ jobs:
       - name: Scan container images and manifests
         if: always() && steps.build_images.outcome == 'success'
         env:
-          TRIVY_IMAGE: ghcr.io/aquasecurity/trivy:0.69.3@sha256:7228e304ae0f610a1fad937baa463598cadac0c2ac4027cc68f3a8b997115689
+          TRIVY_IMAGE: ghcr.io/aquasecurity/trivy:0.77.0@sha256:2549d88efbca87517ad102cbd43e741624b5ecd04cb86fa17798774f5a80844c
         run: |
           scan_status=0
           mkdir -p ci-security
