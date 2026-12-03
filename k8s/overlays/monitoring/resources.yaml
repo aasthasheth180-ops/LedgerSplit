@@ -69,7 +69,7 @@ spec:
         - name: data
           emptyDir: {sizeLimit: 512Mi}
         - name: test-scratch
-          emptyDir: {sizeLimit: 32Mi}
+          emptyDir: {sizeLimit: 160Mi}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
