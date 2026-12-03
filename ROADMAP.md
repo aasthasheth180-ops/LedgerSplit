@@ -65,5 +65,6 @@ Audit existing product flows before expanding. Coherent responsive design, authe
 ## 11. Reliability and performance
 Measured load tests with reproducible environment and baseline, latency/throughput/error metrics, DB query/index/pool review, cache behavior, outage/recovery, concurrency and failure injection. Record limitations; no invented scale claims. Production proxy/security review and alert recovery verification.
 
-## 12. Final documentation and interview preparation
-README, architecture/data-flow diagrams, API and database docs, setup/runbooks, security model, tradeoffs and alternatives, reproducible test evidence, honest resume bullets and interview walkthrough. Owner learning: fundamentals, independent coding, DSA and system design; agent must provide explanations and exercises, not misrepresent owner experience.
+## 12. Final project documentation
+
+README, architecture and data-flow diagrams, API and database documentation, setup instructions, operational runbooks, security model, engineering tradeoffs and alternatives, reproducible test evidence, and documented limitations. Reconcile all phase acceptance criteria against verified results before final publication. Personal learning and interview preparation are maintained separately from the repository.
