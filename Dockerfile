@@ -1,4 +1,4 @@
-FROM python:3.14-slim
+FROM python:3.14.7-slim-trixie@sha256:51dafde81dbdb6ebde285137a295cf18a47ca95234fe388a343719cb97305b3d
 
 WORKDIR /app
 
@@ -8,7 +8,7 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-reco
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt && pip uninstall -y setuptools
+RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app app
 COPY alembic alembic

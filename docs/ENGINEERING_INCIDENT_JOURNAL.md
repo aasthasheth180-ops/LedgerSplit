@@ -223,3 +223,39 @@ docker stats --no-stream --format '{{.Name}} {{.MemUsage}}'
 13. **Beginner explanation.** An image packages the whole runtime. A dependency can be vulnerable even if the project never names it directly.
 14. **Interview Q&A.** What do you do when a scan has no fixed version? Confirm affectedness and upstream status, assess replacement or containment, and report the unresolved risk.
 15. **Exercise.** Given two synthetic scan entries, look up which has a fixed release and write the verification you would require for each.
+
+## Incident 8 — Hosted tests depended on developer environment values
+
+1. **Problem.** Fourteen tests failed in the first complete hosted pytest execution.
+2. **Errors.** Thirteen saw `Google authentication is unavailable`. One saw `REDIS_URL must be a valid Redis URL`.
+3. **Concepts.** Hermetic fixtures, process environment, dependency injection and integration test ownership.
+4. **Hypotheses.** The real services might have been down, or tests might assume local settings.
+5. **Investigation.** Confirmed service preflight and migrations passed, then traced each failed test to its configuration prerequisite.
+6. **Commands.** `rg -n 'GOOGLE_CLIENT_ID|REDIS_URL|REDIS_ENABLED' app/core/config.py tests/test_google_auth.py tests/test_rate_limit_config.py` locates each setting and its test fixture.
+7. **Verified cause.** The provider-mocked Google tests relied on the application setting being present, and the Redis configuration test enabled Redis without assigning its URL.
+8. **Alternatives.** Set synthetic values globally in CI, or scope them to the tests that need them.
+9. **Selected solution.** Scoped the values to those tests. Dedicated Redis integrations still use the real service.
+10. **Changes.** `tests/test_google_auth.py` and `tests/test_rate_limit_config.py`.
+11. **Verification.** The next hosted backend run passed 916 tests with zero failures and skips.
+12. **Prevention.** Give tests all configuration they need and run on a fresh runner without developer environment files.
+13. **Beginner explanation.** A test that borrows a setting from a laptop can fail on another computer even if the product behaves correctly.
+14. **Interview Q&A.** When should a test mock a setting? When the behavior under test requires a specific value and the test owns its configuration scenario.
+15. **Exercise.** Write a configuration test that uses a temporary environment variable and verify that the change is restored after the test.
+
+## Incident 9 — Recovery harness expected one event for a two-event mutation
+
+1. **Problem.** The hosted recovery test stopped while checking the outbox during a broker outage.
+2. **Error.** The assertion that exactly one row was unpublished failed. The restore and the duplicate request identity assertions had already passed.
+3. **Concepts.** Transactional outbox, event sequencing, idempotency and test oracles.
+4. **Hypotheses.** The transaction could have duplicated effects, or the test could have expected the wrong number of events.
+5. **Investigation.** Traced group creation through its idempotency lookup and both explicit calls that record financial mutations.
+6. **Commands.** `rg -n 'record_financial_mutation|idempotency_key' app/services/group_service.py` lists all event recording and request deduplication sites in the service.
+7. **Verified cause.** The service creates separate group and owner membership events. The original test counted the operation as one event. The failed run did not capture the actual row count.
+8. **Alternatives.** Check only that a row exists, or assert the complete per-group sequence through both outbox and inbox.
+9. **Selected solution.** Assert the exact sequences `[1, 2]` before and after delivery.
+10. **Changes.** `scripts/k8s_smoke.py`.
+11. **Verification.** The corrected recovery assertion is pending hosted execution.
+12. **Prevention.** Derive expected events from the business operation and verify identity as well as total count.
+13. **Beginner explanation.** Creating a group also makes its creator an owner. The operation emits two records even though the client submits one request.
+14. **Interview Q&A.** Does an idempotent API require one event per call? No. It requires the intended effect once, which can include an ordered set of events.
+15. **Exercise.** Model a group creation and one retry as an event table and write assertions that would detect a repeated owner membership event.

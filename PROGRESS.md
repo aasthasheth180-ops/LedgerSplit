@@ -19,6 +19,10 @@ The [second hosted run](https://github.com/aasthasheth180-ops/LedgerSplit/action
 
 Trivy retained a failing gate. The run reported 83 OS and five Python findings in the backend image, 13 high findings in the frontend image, and Kubernetes configuration findings. Available dependency fixes and the exact remaining scan source require follow-up. New monitoring, failed-migration, spoofing, dependency recovery, backup and load steps await hosted execution.
 
+The [third hosted run](https://github.com/aasthasheth180-ops/LedgerSplit/actions/runs/47036221789) passed 916 backend tests with zero failures, zero skips and two warnings. Backend service preflight verified PostgreSQL 18, Redis DB 15, Kafka and Docker Tesseract 5.5.0. Both Alembic checks passed. The Python audit found no known vulnerabilities. The corresponding [Gitleaks run](https://github.com/aasthasheth180-ops/LedgerSplit/actions/runs/47036221747) passed its binary checksum, history scan and source scan. Kubernetes and reliability evidence is tracked independently.
+
+Hosted checks also passed all five Playwright tests, spoofed-address rate limiting, unauthorized Pod rejection, isolated PostgreSQL backup restoration, two API scrape targets, five monitored workers, Grafana provisioning, and Jaeger tracing. The recovery smoke stopped on an incorrect assumption about the number of events from group creation. It now checks the two required sequences. The [reliability checkpoint](docs/RELIABILITY_CHECKPOINT.md) records the measured baseline. Image and manifest scan findings continue to block overall CI acceptance.
+
 # Phase 7 local implementation
 
 Starting checkpoint: `01d821307ea2b7449424909bd7dec1a61c71e165` on `feature/ledgersplit-v2`.

@@ -58,10 +58,14 @@ application rollback. Retain PVCs and the existing Secret on a restart.
 
 For local access forward the frontend Service over loopback. The optional
 monitoring overlay adds per-Pod Prometheus discovery and keeps the endpoint
-internal. Forward `deployment/prometheus` on loopback when needed. Use
-`max` across Pod series for identical database-wide gauges and sum
-process-local counters where appropriate. Jaeger, Grafana and live alert
-verification in Kubernetes remain open.
+internal. The hosted observability harness provisions the existing Grafana
+dashboard and Prometheus alert rules, sends sanitized API traces to Jaeger,
+and scrapes all five worker heartbeat metrics. Use `max` across Pod series
+for identical database-wide gauges and sum process-local counters where
+appropriate. Grafana's anonymous Viewer is confined to a loopback port
+forward in the disposable namespace. The overlay contains no public UI
+Service. Apply the assets through the hosted harness so it can assemble
+the existing monitoring files and verify health, traces and alert recovery.
 
 The shared proxy token is scoped to the frontend and backend containers.
 The local connection uses in-cluster HTTP. Cluster administrators, nodes

@@ -53,6 +53,7 @@ spec:
             limits: {cpu: 300m, memory: 256Mi}
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities: {drop: [ALL]}
           readinessProbe:
             httpGet: {path: /-/ready, port: http}

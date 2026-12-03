@@ -90,8 +90,32 @@ def test_cni():
         },
     }
     k("create", "-f", "-", body=json.dumps(pod))
-    k("wait", "pod/boundary-probe", "--for=jsonpath={.status.phase}=Succeeded", "--timeout=90s")
+    try:
+        k("wait", "pod/boundary-probe", "--for=jsonpath={.status.phase}=Succeeded", "--timeout=90s")
+    except RuntimeError:
+        print(k("logs", "pod/boundary-probe").strip())
+        raise
     print(k("logs", "pod/boundary-probe").strip())
+
+
+def verify_application_proxy():
+    probe = """
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+request = Request('http://127.0.0.1:8000/health', headers={
+    'Forwarded': 'for=192.0.2.1',
+    'X-LedgerSplit-Client-IP': '198.51.100.1',
+    'X-LedgerSplit-Proxy-Token': '0' * 64,
+})
+try:
+    urlopen(request, timeout=5)
+except HTTPError as error:
+    assert error.code == 403, error.code
+else:
+    raise SystemExit('Business endpoint accepted an unauthenticated proxy assertion')
+"""
+    k("exec", "deployment/backend", "--", "python", "-c", probe)
+    print("Verified application-level proxy authentication inside the network boundary")
 
 
 def verify_backup(group_id):
@@ -159,16 +183,17 @@ def verify_dependency_recovery(headers):
             assert {item["id"] for item in results} == {group_id}
 
             def recorded_at(table, condition):
-                query = f"SELECT count(*) FROM {table} WHERE group_id={group_id} AND {condition}"
+                query = f"SELECT sequence FROM {table} WHERE group_id={group_id} AND {condition} ORDER BY sequence"
                 result = k("exec", "statefulset/db", "--", "psql", "-U", "ledger",
                            "-d", "ledger", "-Atqc", query)
-                return int(result.strip())
+                return [int(sequence) for sequence in result.splitlines()]
 
-            assert recorded_at("financial_outbox", "published_at IS NULL") == 1
+            expected_sequences = [1, 2]  # Group creation and owner membership.
+            assert recorded_at("financial_outbox", "published_at IS NULL") == expected_sequences
         deadline = time.monotonic() + 140
         while time.monotonic() < deadline:
-            if recorded_at("financial_inbox", "sequence=1") == 1:
-                assert recorded_at("financial_outbox", "published_at IS NOT NULL") == 1
+            if recorded_at("financial_inbox", "TRUE") == expected_sequences:
+                assert recorded_at("financial_outbox", "published_at IS NOT NULL") == expected_sequences
                 break
             time.sleep(4)
         else:
@@ -181,6 +206,7 @@ def main():
     if os.environ.get("GITHUB_ACTIONS") != "true":
         raise RuntimeError("Run this mutation and fault test only in disposable CI")
     test_cni()
+    verify_application_proxy()
     k("scale", "deployment/backend", "--replicas=2")
     k("rollout", "status", "deployment/backend", "--timeout=120s")
     with Popen(["kubectl", *CONTEXT, "port-forward", "svc/frontend", "18080:80"],
@@ -195,7 +221,8 @@ def main():
             login = http("/api/auth/login", body=account, headers=origin)
             authenticated = {"Authorization": "Bearer " + login["access_token"], **origin}
             group = http("/api/groups", body={"name": "Synthetic cluster group"}, headers=authenticated)
-            for worker in ("document-worker", "kafka-relay", "kafka-consumer", "reconciliation-worker"):
+            for worker in ("reminder-worker", "document-worker", "kafka-relay",
+                           "kafka-consumer", "reconciliation-worker"):
                 k("rollout", "restart", f"deployment/{worker}")
                 k("rollout", "status", f"deployment/{worker}", "--timeout=160s")
             k("rollout", "restart", "deployment/backend")

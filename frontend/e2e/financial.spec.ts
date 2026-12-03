@@ -132,6 +132,17 @@ test('two users complete a shared financial journey', async ({ browser }) => {
       await expect(bob.getByRole('row').filter({ hasText: requestName }).getByText(/^fulfilled$/i)).toBeVisible()
     })
 
+    await test.step('Verify owner financial history on desktop and narrow screens', async () => {
+      await alice.goto('/financial-history')
+      await alice.getByRole('combobox', { name: 'Group' }).selectOption({ label: groupName })
+      await expect(alice.getByRole('heading', { name: 'Reconciliation' })).toBeVisible()
+      await expect(alice.getByText(/expense[._ ]created/i).first()).toBeVisible()
+      await alice.setViewportSize({ width: 390, height: 844 })
+      await expect.poll(() => alice.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+      await bob.goto('/financial-history')
+      await expect(bob.getByText('Financial history is available for groups you own.')).toBeVisible()
+    })
+
     await test.step('Verify persistence in a fresh browser session', async () => {
       const freshContext = await browser.newContext({ baseURL })
       try {

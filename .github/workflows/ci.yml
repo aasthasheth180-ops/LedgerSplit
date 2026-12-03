@@ -183,8 +183,16 @@ jobs:
           forward_pid=$!
           trap 'kill "$forward_pid" 2>/dev/null || true' EXIT
           curl --fail --silent --show-error --retry 10 --retry-connrefused http://localhost:8080/api/health/ready >/dev/null
-          locust -f scripts/locustfile.py --headless --host http://localhost:8080 --users 3 --spawn-rate 1 --run-time 45s --csv /tmp/ledgersplit-baseline
+          load_status=0
+          locust -f scripts/locustfile.py --headless --host http://localhost:8080 --users 3 --spawn-rate 1 --run-time 45s --csv /tmp/ledgersplit-baseline || load_status=$?
           python -m scripts.locust_summary /tmp/ledgersplit-baseline_stats.csv | tee ci-report/baseline.json
+          kubectl --context kind-ledgersplit-ci -n ledgersplit-ci exec statefulset/db -- psql -U ledger -d ledger -Atq -v ON_ERROR_STOP=1 -c "
+            SHOW max_connections;
+            SELECT count(*) FROM pg_stat_activity WHERE datname = current_database();
+            EXPLAIN (COSTS OFF) SELECT * FROM expenses WHERE group_id=(SELECT max(id) FROM groups) AND voided_at IS NULL;
+            EXPLAIN (COSTS OFF) SELECT * FROM financial_outbox WHERE published_at IS NULL ORDER BY available_at LIMIT 20;
+          " | tee ci-report/synthetic-query-plans.txt
+          exit "$load_status"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with: {name: 'images-${{ github.sha }}', path: ci-report, retention-days: 3, if-no-files-found: ignore}

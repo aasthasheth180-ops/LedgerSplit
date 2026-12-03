@@ -12,7 +12,7 @@ from urllib.request import urlopen
 import yaml
 
 from scripts.k8s_deploy import ROOT, render
-from scripts.k8s_smoke import CONTEXT, k
+from scripts.k8s_smoke import CONTEXT, k, paused_dependency
 
 
 def monitoring_objects(namespace):
@@ -22,6 +22,12 @@ def monitoring_objects(namespace):
         if resource["kind"] == "RoleBinding":
             for subject in resource["subjects"]:
                 subject["namespace"] = namespace
+        if resource["kind"] == "ConfigMap" and "prometheus.yml" in resource["data"]:
+            rules = ROOT / "monitoring" / "prometheus"
+            resource["data"]["alerts.yml"] = (rules / "rules/alerts.yml").read_text(encoding="utf-8")
+            tests = yaml.safe_load((rules / "financial_alerts.test.yml").read_text(encoding="utf-8"))
+            tests["rule_files"] = ["alerts.yml"]
+            resource["data"]["alert-tests.yml"] = yaml.safe_dump(tests)
     grafana = ROOT / "monitoring" / "grafana"
     provider = yaml.safe_load((grafana / "provisioning/dashboards/dashboards.yml").read_text(encoding="utf-8"))
     provider["providers"][0]["options"]["path"] = "/etc/grafana/provisioning/dashboards/content"
@@ -69,6 +75,7 @@ def main():
     k("apply", "-f", "-", body=yaml.safe_dump_all(resources))
     for name in ("prometheus", "grafana", "jaeger"):
         k("rollout", "status", f"deployment/{name}", "--timeout=120s")
+    k("exec", "deployment/prometheus", "--", "promtool", "test", "rules", "/etc/ledgersplit/alert-tests.yml")
     k("set", "env", "deployment/backend", "OTEL_ENABLED=true",
       "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://jaeger:4318/v1/traces")
     k("rollout", "status", "deployment/backend", "--timeout=120s")
@@ -77,7 +84,7 @@ def main():
                             ("grafana", "13000:3000"), ("jaeger", "16686:16686")):
             forwards.enter_context(forward(name, ports))
         wait_for_json(18081, "/api/health", lambda response: response["status"] == "healthy")
-        query = urlencode({"query": 'count(up{job="ledgersplit-pods"} == 1)'})
+        query = urlencode({"query": 'count(up{job="ledgersplit-api"} == 1)'})
         wait_for_json(19090, f"/api/v1/query?{query}",
                       lambda response: any(float(row["value"][1]) >= 2 for row in response["data"]["result"]))
         workers = urlencode({"query": "count(ledgersplit_worker_heartbeat_healthy == 1)"})
@@ -85,7 +92,13 @@ def main():
                       lambda response: any(float(row["value"][1]) >= 5 for row in response["data"]["result"]))
         wait_for_json(13000, "/api/search?type=dash-db", bool)
         wait_for_json(16686, "/api/services", lambda response: "ledgersplit-api" in response["data"])
-    print("Verified API and five worker scrape targets, Grafana dashboard and Jaeger service traces")
+        alert_query = urlencode({"query": 'ALERTS{alertname="LedgerSplitDatabaseUnavailable",alertstate="firing"}'})
+        with paused_dependency("db"):
+            wait_for_json(19090, f"/api/v1/query?{alert_query}",
+                          lambda response: bool(response["data"]["result"]))
+        wait_for_json(19090, f"/api/v1/query?{alert_query}",
+                      lambda response: not response["data"]["result"])
+    print("Verified API and worker scrape targets, Grafana, Jaeger and database alert firing and recovery")
 
 
 if __name__ == "__main__":

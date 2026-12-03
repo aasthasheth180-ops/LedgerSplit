@@ -21,7 +21,9 @@ def kubectl(*args, body=None):
     )
     if result.returncode:
         # kubectl API errors may echo an object, including Secret input.
-        raise RuntimeError(f"kubectl {args[0]} failed (exit {result.returncode})")
+        operation = args[4] if args[:1] == ("--context",) and args[2:3] == ("-n",) else args[0]
+        resource = args[5] if len(args) > 5 and operation in {"get", "wait", "scale", "exec"} else ""
+        raise RuntimeError(f"kubectl {operation} {resource} failed (exit {result.returncode})".replace("  ", " "))
     return result.stdout
 
 

@@ -65,8 +65,11 @@ spec:
               cpu: "250m"
               memory: "256Mi"
 
+          volumeMounts:
+            - {name: runtime, mountPath: /tmp}
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop:
                 - ALL
@@ -81,7 +84,9 @@ spec:
             periodSeconds: 15
             timeoutSeconds: 3
             failureThreshold: 3
-
+      volumes:
+        - name: runtime
+          emptyDir: {sizeLimit: 64Mi}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -150,8 +155,11 @@ spec:
               cpu: "1000m"
               memory: "384Mi"
 
+          volumeMounts:
+            - {name: runtime, mountPath: /tmp}
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop:
                 - ALL
@@ -166,8 +174,9 @@ spec:
             periodSeconds: 15
             timeoutSeconds: 3
             failureThreshold: 3
-
-
+      volumes:
+        - name: runtime
+          emptyDir: {sizeLimit: 64Mi}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -236,8 +245,11 @@ spec:
               cpu: "500m"
               memory: "384Mi"
 
+          volumeMounts:
+            - {name: runtime, mountPath: /tmp}
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop:
                 - ALL
@@ -252,7 +264,9 @@ spec:
             periodSeconds: 15
             timeoutSeconds: 3
             failureThreshold: 3
-
+      volumes:
+        - name: runtime
+          emptyDir: {sizeLimit: 64Mi}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -324,8 +338,11 @@ spec:
               cpu: "500m"
               memory: "384Mi"
 
+          volumeMounts:
+            - {name: runtime, mountPath: /tmp}
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop:
                 - ALL
@@ -340,7 +357,9 @@ spec:
             periodSeconds: 15
             timeoutSeconds: 3
             failureThreshold: 3
-
+      volumes:
+        - name: runtime
+          emptyDir: {sizeLimit: 64Mi}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -412,8 +431,11 @@ spec:
               cpu: "500m"
               memory: "384Mi"
 
+          volumeMounts:
+            - {name: runtime, mountPath: /tmp}
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop:
                 - ALL
@@ -428,3 +450,6 @@ spec:
             periodSeconds: 15
             timeoutSeconds: 3
             failureThreshold: 3
+      volumes:
+        - name: runtime
+          emptyDir: {sizeLimit: 64Mi}
