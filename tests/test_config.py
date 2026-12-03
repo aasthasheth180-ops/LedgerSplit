@@ -67,3 +67,55 @@ def test_accepts_valid_trusted_origins(monkeypatch):
         "http://localhost:5173",
         "https://example.com",
     ]
+
+
+def test_database_pool_defaults(monkeypatch):
+    monkeypatch.delenv("DB_POOL_SIZE", raising=False)
+    monkeypatch.delenv("DB_MAX_OVERFLOW", raising=False)
+    monkeypatch.delenv("DB_POOL_TIMEOUT", raising=False)
+
+    config = Settings()
+
+    assert config.DB_POOL_SIZE == 20
+    assert config.DB_MAX_OVERFLOW == 10
+    assert config.DB_POOL_TIMEOUT == 30
+
+
+def test_database_pool_custom_configuration(monkeypatch):
+    monkeypatch.setenv("DB_POOL_SIZE", "5")
+    monkeypatch.setenv("DB_MAX_OVERFLOW", "2")
+    monkeypatch.setenv("DB_POOL_TIMEOUT", "10")
+
+    config = Settings()
+
+    assert config.DB_POOL_SIZE == 5
+    assert config.DB_MAX_OVERFLOW == 2
+    assert config.DB_POOL_TIMEOUT == 10
+
+
+def test_database_pool_accepts_zero_overflow(monkeypatch):
+    monkeypatch.setenv("DB_MAX_OVERFLOW", "0")
+
+    assert Settings().DB_MAX_OVERFLOW == 0
+
+
+@pytest.mark.parametrize(
+    "name,value",
+    [
+        ("DB_POOL_SIZE", "0"),
+        ("DB_POOL_SIZE", "-1"),
+        ("DB_MAX_OVERFLOW", "-1"),
+        ("DB_POOL_TIMEOUT", "0"),
+        ("DB_POOL_TIMEOUT", "-1"),
+        ("DB_POOL_SIZE", "invalid"),
+        ("DB_MAX_OVERFLOW", "invalid"),
+        ("DB_POOL_TIMEOUT", "invalid"),
+    ],
+)
+def test_database_pool_rejects_invalid_configuration(
+    monkeypatch, name, value
+):
+    monkeypatch.setenv(name, value)
+
+    with pytest.raises(ValueError):
+        Settings()

@@ -1,0 +1,18 @@
+global:
+  scrape_interval: 15s
+scrape_configs:
+  - job_name: ledgersplit-pods
+    kubernetes_sd_configs:
+      - role: pod
+        namespaces:
+          own_namespace: true
+    metrics_path: /metrics/prometheus
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_label_app, __meta_kubernetes_pod_container_port_name]
+        regex: backend;http
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_ready]
+        regex: 'true'
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod

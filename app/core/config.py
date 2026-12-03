@@ -17,6 +17,20 @@ class Settings:
         self.DATABASE_URL = os.getenv("DATABASE_URL")
         self.TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
 
+        # Database connection pool configuration
+        self.DB_POOL_SIZE = int(os.getenv("DB_POOL_SIZE", "20"))
+        self.DB_MAX_OVERFLOW = int(os.getenv("DB_MAX_OVERFLOW", "10"))
+        self.DB_POOL_TIMEOUT = int(os.getenv("DB_POOL_TIMEOUT", "30"))
+
+        if self.DB_POOL_SIZE <= 0:
+            raise ValueError("DB_POOL_SIZE must be greater than zero")
+
+        if self.DB_MAX_OVERFLOW < 0:
+            raise ValueError("DB_MAX_OVERFLOW must be nonnegative")
+
+        if self.DB_POOL_TIMEOUT <= 0:
+            raise ValueError("DB_POOL_TIMEOUT must be greater than zero")
+
         self.JWT_SECRET_KEY = os.getenv("JWT_SECRET_KEY")
         self.JWT_ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
         if self.JWT_SECRET_KEY is not None:

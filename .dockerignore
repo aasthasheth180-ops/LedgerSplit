@@ -1,5 +1,6 @@
 **/.env
 **/.env.*
+**/secrets.env
 **/*.pem
 **/*.key
 .git

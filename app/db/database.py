@@ -8,10 +8,9 @@ if not settings.DATABASE_URL:
     raise RuntimeError("DATABASE_URL is not configured")
 
 
-DB_POOL_SIZE = 20
-DB_MAX_OVERFLOW = 10
-DB_POOL_TIMEOUT = 30
-
+DB_POOL_SIZE = settings.DB_POOL_SIZE
+DB_MAX_OVERFLOW = settings.DB_MAX_OVERFLOW
+DB_POOL_TIMEOUT = settings.DB_POOL_TIMEOUT
 engine = create_engine(
     settings.DATABASE_URL,
     pool_pre_ping=True,

@@ -45,3 +45,9 @@ ledgersplit_production_batch.py
 
 ledgersplit_backend_complete.py
 ledgersplit_production_batch.py
+
+
+# Kubernetes local secrets
+/k8s/secrets/
+/k8s/overlays/*/secrets.env
+/k8s/overlays/*/secret.local.yaml

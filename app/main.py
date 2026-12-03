@@ -1,7 +1,9 @@
+import os
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
 from app.core.config import settings
+from app.core.trusted_proxy import TrustedProxyMiddleware
 from app.core.observability import install_observability
 from app.core.tracing import install_tracing
 from app.core.database_tracing import uninstall_database_tracing
@@ -91,3 +93,5 @@ def health_check():
 
 
 install_tracing(app)
+if os.environ.get("LEDGERSPLIT_REQUIRE_PROXY") == "true":
+    app.add_middleware(TrustedProxyMiddleware, token=os.environ["LEDGERSPLIT_PROXY_TOKEN"])

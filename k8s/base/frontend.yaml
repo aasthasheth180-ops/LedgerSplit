@@ -1,0 +1,109 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend
+  labels:
+    app.kubernetes.io/name: frontend
+    app.kubernetes.io/part-of: ledgersplit
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+
+  selector:
+    matchLabels:
+      app: frontend
+
+  template:
+    metadata:
+      labels:
+        app: frontend
+        app.kubernetes.io/part-of: ledgersplit
+
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        fsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+
+      containers:
+        - name: frontend
+          image: ledgersplit-frontend:local
+          imagePullPolicy: IfNotPresent
+
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              case "$LEDGERSPLIT_PROXY_TOKEN" in
+                ""|*[!0-9a-f]*) exit 1 ;;
+              esac
+              test "${#LEDGERSPLIT_PROXY_TOKEN}" -eq 64
+              umask 077
+              envsubst '$LEDGERSPLIT_PROXY_TOKEN' < /etc/ledgersplit/nginx.conf.template > /tmp/nginx.conf
+              exec nginx -c /tmp/nginx.conf -g 'daemon off;'
+          env:
+            - name: LEDGERSPLIT_PROXY_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: ledgersplit-secrets
+                  key: LEDGERSPLIT_PROXY_TOKEN
+          volumeMounts:
+            - name: nginx-config
+              mountPath: /etc/ledgersplit
+              readOnly: true
+            - name: nginx-runtime
+              mountPath: /tmp
+
+          ports:
+            - name: http
+              containerPort: 8080
+
+          resources:
+            requests:
+              cpu: "50m"
+              memory: "32Mi"
+            limits:
+              cpu: "250m"
+              memory: "128Mi"
+
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+
+          startupProbe:
+            httpGet:
+              path: /
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 30
+
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 3
+      volumes:
+        - name: nginx-config
+          configMap:
+            name: ledgersplit-nginx
+        - name: nginx-runtime
+          emptyDir:
+            sizeLimit: 32Mi

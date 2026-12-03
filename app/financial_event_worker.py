@@ -13,7 +13,8 @@ from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 
-from app.db.database import SessionLocal
+from app.core.worker_lifecycle import WorkerLifecycle
+from app.db.database import SessionLocal, engine
 from app.models.financial_event import FinancialDeliveryFailure, FinancialOutbox
 from app.services.financial_delivery_service import (
     EventConflict, SequenceGap, backoff, claim_next, consume_event, finish_claim,
@@ -52,6 +53,21 @@ def relay_once(producer):
             finish_claim(db, claim, acknowledged=acknowledged)
     return True
 
+def relay_forever(producer, lifecycle):
+    while not lifecycle.stopping:
+        try:
+            worked = relay_once(producer)
+            lifecycle.mark_progress()
+
+        except Exception as error:
+            log_failure(
+                "financial_relay",
+                type(error).__name__,
+            )
+            worked = False
+
+        if not worked:
+            lifecycle.wait(1)
 
 def record_failure(record, reason):
     key = (CONSUMER, record.topic, record.partition, record.offset)
@@ -94,20 +110,50 @@ def handle_record(record, producer):
     log_failure("financial_dead_letter", reason, event.correlation_id if event else None)
     return True
 
+def consume_forever(bootstrap, producer, lifecycle=None):
+    if lifecycle is None:
+        lifecycle = WorkerLifecycle()
 
-def consume_forever(bootstrap, producer):
-    with closing(KafkaConsumer(
-        TOPIC, bootstrap_servers=bootstrap, group_id=CONSUMER,
-        auto_offset_reset="earliest", enable_auto_commit=False, max_poll_records=1,
-    )) as consumer:
-        for record in consumer:
-            partition = TopicPartition(record.topic, record.partition)
-            # On infrastructure failure let Compose restart the worker. The
-            # offset remains uncommitted until the effect or DLQ is durable.
-            if handle_record(record, producer):
-                consumer.commit({partition: OffsetAndMetadata(record.offset + 1, "", -1)})
-            else:
-                consumer.seek(partition, record.offset)
+    with closing(
+        KafkaConsumer(
+            TOPIC,
+            bootstrap_servers=bootstrap,
+            group_id=CONSUMER,
+            auto_offset_reset="earliest",
+            enable_auto_commit=False,
+            max_poll_records=1,
+        )
+    ) as consumer:
+
+        while not lifecycle.stopping:
+            records = consumer.poll(
+                timeout_ms=1000,
+                max_records=1,
+            )
+
+            for partition, messages in records.items():
+                for record in messages:
+                    if lifecycle.stopping:
+                        return
+
+                    # Commit only after the database
+                    # effect or DLQ is durable.
+                    if handle_record(record, producer):
+                        consumer.commit({
+                            partition: OffsetAndMetadata(
+                                record.offset + 1,
+                                "",
+                                -1,
+                            )
+                        })
+
+                    else:
+                        consumer.seek(
+                            partition,
+                            record.offset,
+                        )
+
+            lifecycle.mark_progress()
 
 
 def create_topics(bootstrap):
@@ -134,40 +180,67 @@ def replay(bootstrap, group_id):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=("topics", "relay", "consumer", "replay"))
+
+    parser.add_argument(
+        "mode",
+        choices=("topics", "relay", "consumer", "replay"),
+    )
+
     parser.add_argument("--group-id", type=int)
     args = parser.parse_args()
+
     bootstrap = os.environ["KAFKA_BOOTSTRAP_SERVERS"]
+
     if args.mode == "topics":
         create_topics(bootstrap)
         return
+
     if args.mode == "replay":
         if args.group_id is None or args.group_id <= 0:
             parser.error("replay requires a positive --group-id")
+
         replay(bootstrap, args.group_id)
         return
+
     logging.basicConfig(level=logging.WARNING)
     logging.getLogger("kafka").setLevel(logging.CRITICAL)
-    with closing(KafkaProducer(
-        bootstrap_servers=bootstrap, acks="all", max_block_ms=10000,
-        request_timeout_ms=8000, retries=0, max_in_flight_requests_per_connection=1,
-    )) as producer:
-        if args.mode == "consumer":
-            try:
-                consume_forever(bootstrap, producer)
-            except Exception as error:
-                log_failure("financial_consumer", type(error).__name__)
-                raise SystemExit(1) from None
-            return
-        while True:
-            try:
-                worked = relay_once(producer)
-            except Exception as error:
-                log_failure("financial_relay", type(error).__name__)
-                worked = False
-            if not worked:
-                time.sleep(1)
 
+    lifecycle = WorkerLifecycle()
+    lifecycle.install_signal_handlers()
+
+    try:
+        with closing(
+            KafkaProducer(
+                bootstrap_servers=bootstrap,
+                acks="all",
+                max_block_ms=10000,
+                request_timeout_ms=8000,
+                retries=0,
+                max_in_flight_requests_per_connection=1,
+            )
+        ) as producer:
+
+            if args.mode == "consumer":
+                try:
+                    consume_forever(
+                        bootstrap,
+                        producer,
+                        lifecycle,
+                    )
+
+                except Exception as error:
+                    log_failure(
+                        "financial_consumer",
+                        type(error).__name__,
+                    )
+                    raise SystemExit(1) from None
+
+                return
+
+            relay_forever(producer, lifecycle)
+
+    finally:
+        engine.dispose()
 
 if __name__ == "__main__":
     main()
