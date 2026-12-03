@@ -8,6 +8,7 @@ type AppSidebarProps = {
 };
 
 const navigation = [
+  { icon: "history", label: "Financial history", path: "/financial-history" },
   { icon: "document_scanner", label: "Receipts and evidence", path: "/financial-documents" },
   { icon: "receipt_long", label: "Expenses", path: "/expenses" },
   {

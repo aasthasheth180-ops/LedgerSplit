@@ -490,6 +490,7 @@ def update_group(
 ) -> Group:
 
     try:
+        group = lock_group(db, group_id)
         require_active_group(group)
 
         requester = get_membership(

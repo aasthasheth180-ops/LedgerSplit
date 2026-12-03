@@ -13,6 +13,7 @@ const ResetPasswordPage = lazy(() => import("./pages/ResetPasswordPage"));
 const FAQPage = lazy(() => import("./pages/FAQPage"));
 
 const FinancialDocumentsPage = lazy(() => import("./pages/FinancialDocumentsPage"));
+const FinancialAuditPage = lazy(() => import("./pages/FinancialAuditPage"));
 const ExpensesPage = lazy(() => import("./pages/ExpensesPage"));
 const AddExpensePage = lazy(() => import("./pages/AddExpensePage"));
 const GroupsPage = lazy(() => import("./pages/GroupsPage"));
@@ -59,6 +60,7 @@ export default function App() {
             <Route element={<ProtectedRoute />}>
               <Route path="/expenses" element={<ExpensesPage />} />
               <Route path="/financial-documents" element={<FinancialDocumentsPage />} />
+              <Route path="/financial-history" element={<FinancialAuditPage />} />
               <Route path="/expenses/add" element={<AddExpensePage />} />
               <Route path="/groups" element={<GroupsPage />} />
               <Route path="/groups/new" element={<CreateGroupPage />} />
