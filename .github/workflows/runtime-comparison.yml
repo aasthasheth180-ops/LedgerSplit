@@ -1,0 +1,153 @@
+
+name: LedgerSplit Runtime Comparison
+
+on:
+  push:
+    branches:
+      - feature/ledgersplit-v2
+    paths:
+      - Dockerfile.alpine
+      - .github/workflows/runtime-comparison.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare-runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runtime: debian
+            dockerfile: Dockerfile
+          - runtime: alpine
+            dockerfile: Dockerfile.alpine
+
+    env:
+      IMAGE_NAME: ledgersplit-candidate:${{ matrix.runtime }}
+      TRIVY_IMAGE: ghcr.io/aquasecurity/trivy:0.69.3@sha256:7228e304ae0f610a1fad937baa463598cadac0c2ac4027cc68f3a8b997115689
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with:
+          persist-credentials: false
+
+      - name: Prepare report directory
+        run: mkdir -p runtime-report
+
+      - name: Build candidate image
+        run: |
+          docker build \
+            --pull \
+            --no-cache \
+            -f "${{ matrix.dockerfile }}" \
+            -t "$IMAGE_NAME" .
+
+      - name: Record image metadata
+        run: |
+          docker image inspect \
+            --format '{{.Id}} {{.Size}}' \
+            "$IMAGE_NAME" \
+            | tee runtime-report/image.txt
+
+      - name: Verify runtime compatibility
+        run: |
+          docker run --rm \
+            --entrypoint python \
+            "$IMAGE_NAME" --version
+
+          docker run --rm \
+            --entrypoint python \
+            "$IMAGE_NAME" -c '
+          import os
+          import fastapi
+          import sqlalchemy
+          import psycopg
+          import PIL
+          import argon2
+          import pydantic_core
+          import redis
+          import kafka
+          import ssl
+          import sqlite3
+          from importlib.util import find_spec
+
+          assert os.getuid() != 0
+          assert find_spec("pip") is None
+          print("Runtime imports and non-root checks passed")
+          ' | tee runtime-report/compatibility.txt
+
+      - name: Verify OCR installation
+        run: |
+          docker run --rm \
+            --entrypoint tesseract \
+            "$IMAGE_NAME" --version \
+            | tee runtime-report/tesseract-version.txt
+
+          docker run --rm \
+            --entrypoint tesseract \
+            "$IMAGE_NAME" --list-langs \
+            | tee runtime-report/tesseract-languages.txt
+
+          grep -Fxq eng runtime-report/tesseract-languages.txt
+
+      - name: Record installed OS packages
+        if: always()
+        run: |
+          if docker image inspect "$IMAGE_NAME" >/dev/null 2>&1; then
+            docker run --rm \
+              --entrypoint sh "$IMAGE_NAME" -c '
+                cat /etc/os-release
+                if command -v apk >/dev/null; then
+                  apk info -vv
+                else
+                  dpkg-query -W
+                fi
+              ' > runtime-report/packages.txt
+          fi
+
+      - name: Scan candidate image
+        if: always()
+        run: |
+          if ! docker image inspect "$IMAGE_NAME" >/dev/null 2>&1; then
+            echo "Candidate image was not built"
+            exit 1
+          fi
+
+          docker save -o /tmp/candidate.tar "$IMAGE_NAME"
+
+          docker run --rm \
+            -v /tmp/candidate.tar:/image.tar:ro \
+            "$TRIVY_IMAGE" image \
+            --input /image.tar \
+            --scanners vuln \
+            --severity HIGH,CRITICAL \
+            --exit-code 1 \
+            --format json \
+            > runtime-report/security.json
+
+      - name: Summarize security findings
+        if: always()
+        run: |
+          if [ -s runtime-report/security.json ]; then
+            jq '{
+              high: ([.Results[]?.Vulnerabilities[]? |
+                select(.Severity == "HIGH")] | length),
+              critical: ([.Results[]?.Vulnerabilities[]? |
+                select(.Severity == "CRITICAL")] | length)
+            }' runtime-report/security.json \
+              | tee runtime-report/security-summary.json
+          fi
+
+      - name: Upload comparison evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: runtime-${{ matrix.runtime }}-${{ github.sha }}
+          path: runtime-report/
+          retention-days: 3

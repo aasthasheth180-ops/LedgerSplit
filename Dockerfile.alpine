@@ -1,0 +1,26 @@
+
+FROM python:3.14.7-alpine3.24@sha256:9e9fde4d32eedce0b661d9ab91e826b62dddf28e928c230ec55f1866cac66b01
+
+WORKDIR /app
+
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+
+RUN apk upgrade --no-cache \
+    && apk add --no-cache tesseract-ocr tesseract-ocr-data-eng
+
+COPY requirements.txt .
+
+RUN pip install --no-cache-dir --only-binary=:all: -r requirements.txt \
+    && python -m pip uninstall --yes pip \
+    && rm -f /usr/local/lib/python3.14/ensurepip/_bundled/pip-*.whl
+
+COPY app app
+COPY alembic alembic
+COPY alembic.ini .
+
+RUN addgroup -S ledger \
+    && adduser -S -G ledger -h /home/ledger ledger
+
+USER ledger
+
+CMD ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --no-access-log --proxy-headers --forwarded-allow-ips ${FORWARDED_ALLOW_IPS:-127.0.0.1}"]
