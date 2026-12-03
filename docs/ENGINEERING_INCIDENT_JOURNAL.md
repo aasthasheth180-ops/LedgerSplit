@@ -259,3 +259,21 @@ docker stats --no-stream --format '{{.Name}} {{.MemUsage}}'
 13. **Beginner explanation.** Creating a group also makes its creator an owner. The operation emits two records even though the client submits one request.
 14. **Interview Q&A.** Does an idempotent API require one event per call? No. It requires the intended effect once, which can include an ordered set of events.
 15. **Exercise.** Model a group creation and one retry as an event table and write assertions that would detect a repeated owner membership event.
+
+## Incident 10 — Prometheus unit test stopped after filesystem hardening
+
+1. **Problem.** The monitoring deployments rolled out, but the fixture test stopped the observability step.
+2. **Error.** The command wrapper reported `kubectl exec deployment/prometheus failed (exit 1)`. It suppressed the underlying command output.
+3. **Concepts.** Read-only container roots, ephemeral mounts, TSDB fixture storage and safe diagnostics.
+4. **Hypotheses.** The fixture could be invalid, or `promtool` could need temporary storage unavailable in the hardened container.
+5. **Investigation.** Checked the image's Promtool path, the rule file resolver, and Prometheus 3.5.0's test storage implementation.
+6. **Commands.** `kubectl exec deployment/prometheus -- promtool test rules /etc/ledgersplit/alert-tests.yml` evaluates synthetic time series against the mounted alert rules.
+7. **Evidence.** Upstream test storage calls `os.MkdirTemp`. The failed manifest had a read-only root and no writable `/tmp`. The exact hidden stderr from the failed invocation is unavailable.
+8. **Alternatives.** Run the test in a separate disposable workstation, relax the container root, or mount scoped scratch storage.
+9. **Selected solution.** Keep the root read-only and give the test a bounded `emptyDir`. Allow diagnostics from this specific command, which reads public synthetic fixtures.
+10. **Changes.** Monitoring resources and the hosted monitoring harness.
+11. **Verification.** Earlier scrape, dashboard and trace checks passed. The corrected alert and fixture run is pending.
+12. **Prevention.** Inventory runtime write locations before applying read-only roots and use targeted error logging for known public fixtures.
+13. **Beginner explanation.** The alert simulator needs a scratch database even though it reads its rules from a file.
+14. **Interview Q&A.** Why use a separate writable volume? It limits which paths a hardened container can modify.
+15. **Exercise.** Sketch a container with a protected configuration mount and a disposable workspace for generated files.

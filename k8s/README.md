@@ -45,6 +45,12 @@ a policy-enforcing CNI. The reduced local overlay uses isolated in-cluster
 dependencies. Verify free host RAM and current container usage before startup.
 The workflow uses a disposable hosted runner with Calico.
 
+Any future deployment outside these disposable CI runs requires explicit
+owner approval for the exact Git SHA, image digests and target environment.
+Review the regression and scan results, migration compatibility and rollback
+procedure before requesting that approval. The current workflow builds and
+tests images and has no production release step.
+
 Build both app images with the same full Git SHA tag and load them into the
 selected cluster. Generate synthetic Secrets once with
 `python -m scripts.generate_k8s_secrets --environment local`.

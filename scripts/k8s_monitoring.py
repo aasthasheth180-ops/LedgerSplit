@@ -3,7 +3,7 @@
 from contextlib import ExitStack, contextmanager
 import json
 import os
-from subprocess import DEVNULL, Popen
+from subprocess import DEVNULL, Popen, run
 import time
 from urllib.error import URLError
 from urllib.parse import urlencode
@@ -75,7 +75,9 @@ def main():
     k("apply", "-f", "-", body=yaml.safe_dump_all(resources))
     for name in ("prometheus", "grafana", "jaeger"):
         k("rollout", "status", f"deployment/{name}", "--timeout=120s")
-    k("exec", "deployment/prometheus", "--", "promtool", "test", "rules", "/etc/ledgersplit/alert-tests.yml")
+    # This command reads only the public synthetic Prometheus fixtures.
+    run(["kubectl", *CONTEXT, "exec", "deployment/prometheus", "--", "promtool", "test",
+         "rules", "/etc/ledgersplit/alert-tests.yml"], check=True, timeout=60)
     k("set", "env", "deployment/backend", "OTEL_ENABLED=true",
       "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://jaeger:4318/v1/traces")
     k("rollout", "status", "deployment/backend", "--timeout=120s")

@@ -23,6 +23,10 @@ The [third hosted run](https://github.com/aasthasheth180-ops/LedgerSplit/actions
 
 Hosted checks also passed all five Playwright tests, spoofed-address rate limiting, unauthorized Pod rejection, isolated PostgreSQL backup restoration, two API scrape targets, five monitored workers, Grafana provisioning, and Jaeger tracing. The recovery smoke stopped on an incorrect assumption about the number of events from group creation. It now checks the two required sequences. The [reliability checkpoint](docs/RELIABILITY_CHECKPOINT.md) records the measured baseline. Image and manifest scan findings continue to block overall CI acceptance.
 
+The [fourth hosted run](https://github.com/aasthasheth180-ops/LedgerSplit/actions/runs/47038289245) passed 916 backend tests, 119 frontend tests and five browser tests including owner financial history. Kubernetes runtime checks passed for all worker restarts, proxy and Calico denial, Redis and Kafka interruptions, duplicate concurrent group creation, outbox and inbox delivery, isolated backup restoration and the forced migration Job gate. Prometheus, Grafana and Jaeger rolled out, then the Prometheus unit-test command failed inside the new read-only container. A bounded writable scratch mount and safe fixture diagnostics were added for re-verification.
+
+The Debian-based backend image still has upstream advisory findings, including [CVE-2026-6653](https://security-tracker.debian.org/tracker/CVE-2026-6653) and [CVE-2026-73066](https://security-tracker.debian.org/tracker/CVE-2026-73066). The tracker lists the tested Debian stable packages as vulnerable and fixed packages in a different Debian suite. The official [Alpine 3.24 package definition](https://raw.githubusercontent.com/alpinelinux/aports/3.24-stable/community/tesseract-ocr/APKBUILD) still supplies Tesseract 5.5.2, which is older than the fix for the cited Tesseract advisory. Image and manifest scan gates remain required.
+
 # Phase 7 local implementation
 
 Starting checkpoint: `01d821307ea2b7449424909bd7dec1a61c71e165` on `feature/ledgersplit-v2`.
