@@ -106,6 +106,8 @@ spec:
               mountPath: /var/lib/postgresql
             - name: postgres-runtime
               mountPath: /run/postgresql
+            - name: postgres-tmp
+              mountPath: /tmp
 
           startupProbe:
             exec:
@@ -138,6 +140,8 @@ spec:
       volumes:
         - name: postgres-runtime
           emptyDir: {sizeLimit: 16Mi}
+        - name: postgres-tmp
+          emptyDir: {sizeLimit: 64Mi}
 
   volumeClaimTemplates:
     - metadata:
