@@ -1,3 +1,8 @@
+﻿# LedgerSplit Financial System
+
+
+---
+
 # Financial documents and payment assistance
 
 ## Local setup
@@ -83,3 +88,82 @@ $env:TEST_PHASE7_BROWSER = '1'
 ```
 
 The browser loads the Docker-served UI and forwards API calls to the loopback test backend. The test backend checks the isolated database name and invokes Docker Tesseract. Browser accounts and ledger records are synthetic and remain in the test database. The test disables screenshots and traces and uses an ignored results directory. Stop the loopback backend with Ctrl+C after testing.
+
+---
+
+# Local financial event delivery
+
+PostgreSQL commits the financial change, group sequence and outbox row together. Kafka carries only typed event metadata to the reconciliation consumer. The API's financial readiness depends on PostgreSQL. A broker outage delays delivery while authorized financial writes continue to append events.
+
+## Start and observe
+
+Run from the workspace root:
+
+```powershell
+docker compose --env-file .env.docker -f compose.yaml -f compose.kafka.yaml config --quiet
+docker compose --env-file .env.docker -f compose.yaml -f compose.kafka.yaml up -d --build
+```
+
+The overlay starts a single Kafka KRaft broker with a named volume, initializes topics, and starts the relay and consumer after migration. The container listener is kafka:29092. The host listener binds to loopback on port 19092 by default. Set KAFKA_HOST_PORT when that port is already occupied. The default topic has three partitions. Keep its partition count fixed to preserve group key routing.
+
+The API Prometheus endpoint exposes pending events, oldest unpublished age, retrying events, consumer sequence lag, sequence gaps and durable dead-letter counts when the overlay enables collection. Worker warnings report failure classes without payloads. Request correlation IDs link the outbox envelope to HTTP logging and tracing.
+
+## Delivery and recovery
+
+The relay publishes each group's unpublished head first. PostgreSQL claim tokens fence acknowledgments after a lease expires. A retry may publish an event again after an ambiguous broker acknowledgment. Consumers record event IDs and sequence in PostgreSQL with their effect before committing offsets. A stale duplicate is harmless. An event ahead of a missing sequence retries with backoff, then goes to the dead-letter topic. The missing sequence still prevents application of later events for the same group. Other groups can continue.
+
+Malformed deliveries and unsupported versions dead-letter immediately. The dead-letter message references the source topic, partition and offset, with a stable source key and a restricted reason code. If publishing fails, the consumer leaves the source offset pending. A crash after publishing and before recording dead-letter state can duplicate the dead-letter message. Operators can correlate duplicates by source key. Kafka source retention bounds inspection of malformed messages.
+
+For a recognized stream gap, restore the worker or schema first. Stop the relay and consumer, replay the affected group with the original event IDs, then resume both services:
+
+```powershell
+docker compose --env-file .env.docker -f compose.yaml -f compose.kafka.yaml stop kafka-relay kafka-consumer
+docker compose --env-file .env.docker -f compose.yaml -f compose.kafka.yaml run --rm --no-deps kafka-relay python -m app.financial_event_worker replay --group-id GROUP_ID
+docker compose --env-file .env.docker -f compose.yaml -f compose.kafka.yaml start kafka-relay kafka-consumer
+```
+
+For broker replacement, create the topics and use the retained outbox to replay each affected group before resuming workers. PostgreSQL inbox state makes already applied events safe to replay. Keep outbox rows available for the required replay horizon. The current local implementation retains them indefinitely. Single-node Kafka has no replication redundancy. Delivery is at least once across database and broker.
+
+## Verification
+
+Set TEST_KAFKA_BOOTSTRAP_SERVERS to the local Kafka listener for real broker tests. Integration tests use unique topics and consumer groups. They do not share the runtime financial topic.
+
+---
+
+# Financial audit and reconciliation
+
+PostgreSQL remains authoritative for balances, payments, payment requests, expenses and group authorization. The existing payment path requires the intended recipient to confirm before a payment affects balances. The reconciliation worker checks financial records without writing to the ledger.
+
+## Cutover and audit
+
+The additive migration takes a consistent snapshot of existing groups, memberships, expenses and splits, payments and requests while it excludes concurrent writes. Opening entries record migration observation time, sequence zero and historical_cutover provenance. Their actor is unknown. The snapshot records existing fulfillment totals without inferring which historical payments produced them.
+
+The API captures actual before and after state of new financial changes, plus the authenticated actor, event ID and correlation ID. Audit rows, financial allocations, outbox events and the underlying mutation share one commit. The audit records the effects of a payment confirmation and its request application separately. A per-payment allocation records the exact applied portion and links the changed request. Database triggers prevent update, deletion and truncation of audit records, payment allocations and finding transitions by normal application writes. Database owners can still alter database objects. This is operational audit history, with backups and database access controls required for administrative integrity.
+
+The Kafka envelope carries identifiers and event metadata. It omits payment amounts, descriptions and receipt references. Audit snapshots retain relevant financial metadata in PostgreSQL and are available through the owner-scoped API. There are no banking feeds, simulated payments, OCR features or screenshot authority in this implementation.
+
+## Run and inspect
+
+The base Compose stack runs a reconciliation worker. The Kafka overlay adds event-triggered checks to the periodic PostgreSQL scan. The worker scans active and archived groups, with a full scan every five minutes after the preceding scan ends. Each check reads one repeatable-read snapshot and serializes report writers with a per-group advisory lock. Kafka delays do not block scheduled or on-demand checks. Each run records its checked sequence and the derived balances.
+
+To check a group on demand:
+
+```powershell
+docker compose --env-file .env.docker exec reconciliation-worker python -m app.financial_reconciliation_worker --group-id GROUP_ID
+```
+
+Authenticated current group owners can use the following reads.
+
+| Endpoint | Result |
+| --- | --- |
+| GET /groups/{group_id}/financial-audit | Audit entries, ordered by ID with after_id and limit |
+| GET /groups/{group_id}/financial-reconciliation | Latest report and findings, with offset and limit |
+| GET /groups/{group_id}/financial-reconciliation/history | Finding lifecycle, ordered by ID with after_id and limit |
+
+Checks compare independently posted balances with the existing balance service. They verify split totals, participant membership, JPY precision, payment status and timestamp, request status and allocation totals, audit continuity and the correspondence between audit entries and outbox events. Findings keep stable group, rule and entity identities. Transition history records when a finding first opened, resolved and reopened. Re-running a check can update freshness without duplicating an unchanged finding.
+
+## Resolve a discrepancy
+
+Review the finding's entity and sequence against the audit history, and distinguish a structural problem from a historical opening amount with incomplete provenance. For eligible expense corrections, the original payer can void the expense and enter the corrected expense under existing rules. A request owner can cancel an eligible pending request. Confirm or reject pending payments through the existing recipient-only actions. Confirmed payment reversal and corrections in groups where voiding is prohibited require an explicitly designed and authorized compensating workflow. Preserve the original records and escalate those cases for review. Re-run the check after an authorized correction to record the result.
+
+Local reconciliation reads the full audited history of one group at a time. Retention, archive strategy, bounded scans at larger scale and production database-role hardening require separate verification. Database migrations that remove audit storage would discard history. Use a forward repair for a live ledger and preserve backups.

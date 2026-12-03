@@ -1,3 +1,8 @@
+# LedgerSplit Engineering Decisions
+
+
+---
+
 # Engineering Incident Journal
 
 Record meaningful incidents as they arise. Use the sections below for each entry. Separate measurements, hypotheses, and confirmed causes. Update the entry when new evidence changes the diagnosis. Use synthetic data and redact credentials, personal information, and financial records.
@@ -272,7 +277,7 @@ docker stats --no-stream --format '{{.Name}} {{.MemUsage}}'
 8. **Alternatives.** Run the test in a separate disposable workstation, relax the container root, or mount scoped scratch storage.
 9. **Selected solution.** Keep the root read-only and give the test a bounded `emptyDir`. Allow diagnostics from this specific command, which reads public synthetic fixtures.
 10. **Changes.** Monitoring resources and the hosted monitoring harness.
-11. **Verification.** Earlier scrape, dashboard and trace checks passed. The corrected alert and fixture run is pending.
+11. **Verification.** Hosted run 47040327435 passed the amended synthetic rule fixture, scrape checks, dashboard and trace checks, and live database alert firing and recovery. This confirms the corrected setup works. The original stderr remains unavailable.
 12. **Prevention.** Inventory runtime write locations before applying read-only roots and use targeted error logging for known public fixtures.
 13. **Beginner explanation.** The alert simulator needs a scratch database even though it reads its rules from a file.
 14. **Interview Q&A.** Why use a separate writable volume? It limits which paths a hardened container can modify.
@@ -284,4 +289,4 @@ The published CI job reported 83 OS findings, while the available table shows 81
 
 Trivy KSV-0014 named six supporting containers. Their roots are configured read-only with bounded scratch where required. KSV-0109 matched a literal token duration and public recovery route. Both remain ordinary API environment settings. No scanner exception was added.
 
-The local kubectl render first failed because Windows restricted path resolution. The approved static rerun rendered 32 local, 32 CI and 46 monitoring resources. Checksum-verified Trivy 0.69.3 passed the local manifest gate with zero high or critical findings across 14 files. The Docker daemon was unavailable, leaving image and live workload verification pending. [Investigation and evidence](SECURITY_REMEDIATION.md)
+The local kubectl render first failed because Windows restricted path resolution. The approved static rerun rendered 32 local, 32 CI and 46 monitoring resources. Checksum-verified Trivy 0.69.3 passed the local manifest gate with zero high or critical findings across 14 files. The Docker daemon was unavailable, leaving image and live workload verification pending. [Investigation and evidence](SECURITY.md)

@@ -1,5 +1,16 @@
 # Phases 8–11 implementation checkpoint
 
+## Acceptance tracker at published commit `554f67ce9ef49603e9f2ebb96fef6027a84ec379`
+
+| Phase | Verified on hosted CI | Acceptance status |
+| --- | --- | --- |
+| 8 Kubernetes | Disposable kind and Calico, proxy and forwarding checks, migration failure gate, rollouts and rollback, all worker restarts, Prometheus and worker metrics, Grafana, Jaeger, database alert firing and recovery | Runtime checks passed. Manifest hardening findings are open. |
+| 9 CI/CD | 916 backend tests, 119 frontend tests, PostgreSQL 18, Redis DB 15, Kafka, Tesseract, both migration paths, image builds, dependency and Gitleaks checks | Acceptance blocked by required backend OS image and manifest scans. |
+| 10 Product and UI | Five Playwright tests passed, including desktop and mobile document and payment evidence flows and owner-scoped Financial History | Hosted browser acceptance passed for the exercised development journeys. |
+| 11 Reliability | Synthetic dump and restore, Redis and Kafka interruptions, duplicate concurrent requests, durable ledger delivery and alert recovery. Three short Locust samples and synthetic query-plan checks | Hosted synthetic checks passed. Capacity and security acceptance remain open. |
+
+[LedgerSplit CI run 7](https://github.com/aasthasheth180-ops/LedgerSplit/actions/runs/47040327435) passed the runtime and dependency steps. Trivy reported 83 backend OS findings (82 high and one critical), zero high or critical Python image findings, and zero high or critical frontend image findings. The manifest scan flagged six writable roots in supporting workloads and two non-secret settings under one ConfigMap finding. Both scan gates remain enforced. [Secret Security Scan](https://github.com/aasthasheth180-ops/LedgerSplit/actions/runs/47040327363) passed.
+
 Starting commit `1c5ac99315abfdd92fbaceae531cb2c9b20969aa` on `feature/ledgersplit-v2`. The historical verified baseline is 822 backend and 118 frontend tests. The existing Phase 8A–8G.1 work remains in the workspace.
 
 - **Phase 8.** Added authenticated forwarding, reduced-resource overlays, namespace-scoped Prometheus discovery, ordered migration and topic initialization, static validation and a disposable-cluster smoke harness. Targeted tests exercise the backend proxy middleware in-process. Live Nginx forwarding, policy enforcement, all workload routes, monitoring stack integration and the complete Kubernetes acceptance suite remain open.
@@ -340,3 +351,24 @@ Trivy reported 83 backend OS findings, with 81 detailed rows visible and checked
 Local checks passed for 10 focused backend tests (7 deselected), 119 frontend tests across 13 files, TypeScript and Vite build, lint with four existing warnings, all four Compose configuration profiles, Kubernetes static validation (32 local, 32 CI, 46 monitoring objects), and 55 documented API operations matched to OpenAPI. OCR exercised deterministic data and timeout handling in this local selection. Full service-backed regression, real OCR, Alembic database checks, the image and hosted manifest scans, and Kubernetes runtime acceptance for the changes await hosted CI. The local Docker daemon was unavailable and startup was outside this assignment.
 
 Publication checkpoints are **security hardening and scan evidence** and **Phase 12 documentation and learning materials**. Both require approval before push. The published baseline's hosted result remains the latest verified run.
+
+## Final implementation checkpoint — December 3, 2026
+
+All 12 implementation phases have been completed locally
+within the defined portfolio scope.
+
+- Verified application commit: 1ee2e33
+- Backend regression: 916 tests passed.
+- Frontend regression: 119 tests passed.
+- Alpine runtime regression: 916 tests passed.
+- Hosted Kubernetes integration: passed.
+- Security gates: passed.
+- Documentation consolidated and local links validated.
+- Original documentation preserved in a private backup.
+
+Final documentation publication is pending Git push.
+
+Production-scale capacity, long-duration reliability,
+and live banking integrations are outside the verified scope.
+
+No additional implementation phases are planned.

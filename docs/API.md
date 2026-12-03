@@ -13,7 +13,7 @@ FastAPI serves Swagger UI at `/docs`, ReDoc at `/redoc`, and the machine-readabl
 
 ## Route inventory
 
-The routes below are extracted from the router declarations. The application also exposes `GET /`, `GET /health`, `GET /health/live`, `GET /health/ready`, `GET /metrics`, and `GET /metrics/prometheus`. See the [observability guide](OBSERVABILITY.md) for the probe and scrape semantics.
+The routes below are extracted from the router declarations. The application also exposes `GET /`, `GET /health`, `GET /health/live`, `GET /health/ready`, `GET /metrics`, and `GET /metrics/prometheus`. See the [observability guide](OPERATIONS.md) for the probe and scrape semantics.
 
 | Method | Direct backend path | Handler |
 | --- | --- | --- |

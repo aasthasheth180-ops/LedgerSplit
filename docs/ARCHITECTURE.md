@@ -42,7 +42,7 @@ sequenceDiagram
   C->>K: Acknowledge delivery
 ```
 
-The PostgreSQL commit establishes the business result. A crash between broker publication and outbox acknowledgement can cause replay. The inbox deduplicates by event and consumer. Database-owned leases allow expired claims to recover. Read [financial events](FINANCIAL_EVENTS.md) and [reconciliation](FINANCIAL_RECONCILIATION.md) for replay, reports, and provenance.
+The PostgreSQL commit establishes the business result. A crash between broker publication and outbox acknowledgement can cause replay. The inbox deduplicates by event and consumer. Database-owned leases allow expired claims to recover. Read [financial events](FINANCIAL_SYSTEM.md) and [reconciliation](FINANCIAL_SYSTEM.md) for replay, reports, and provenance.
 
 ## Database ERD
 
