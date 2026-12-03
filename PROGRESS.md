@@ -315,3 +315,28 @@ PROGRESS.md
 ```
 
 `frontend/Dockerfile` and `app/services/oauth_account_service.py` are tracked but unchanged from `ddf7743`; they are not part of this checkpoint. Also exclude `frontend/README.md`, `frontend/test-results/`, `performance/results/*.csv`, `.env`, `.env.docker`, `AGENTS.md`, `ROADMAP.md`, and unchanged `compose.load.yaml`. Do not merge, deploy, or begin Phase 5 as part of this checkpoint.
+
+## Security remediation and Phase 12 checkpoint — 2026-12-03
+
+Published baseline is `554f67ce9ef49603e9f2ebb96fef6027a84ec379`. Baseline CI passed 916 backend tests (zero failures, zero skips, two warnings), 119 frontend tests and five Playwright tests. It verified real PostgreSQL, Redis DB 15, Kafka and Tesseract, disposable Kubernetes acceptance, synthetic backup and restore, concurrency, worker recovery, financial event delivery, and alert firing and recovery. The backend image and manifest scan gates failed. The separate Gitleaks run passed. [Published CI](https://github.com/aasthasheth180-ops/LedgerSplit/actions/runs/47040327435)
+
+| Phase | Status at this checkpoint |
+| --- | --- |
+| 1 Password recovery testing | Locally accepted at the historical checkpoint |
+| 2 Observability | Locally accepted, with later hosted scrape and alert recovery evidence |
+| 3 Redis and authentication | Locally accepted as part of the combined Phase 3/4 checkpoint |
+| 4 Password recovery email and UI | Locally accepted as part of the combined Phase 3/4 checkpoint |
+| 5 Kafka and event delivery | Locally accepted, with later hosted delivery and recovery evidence |
+| 6 Audit and reconciliation | Locally accepted, with later hosted owner history evidence |
+| 7 OCR and payment evidence | Locally accepted, with later hosted synthetic OCR and browser evidence |
+| 8 Kubernetes | Baseline runtime passed. Read-only manifest changes passed static validation and the local Trivy gate. Hosted runtime and scan evidence are pending. |
+| 9 CI/CD | Required baseline security scans failed. JSON report capture is ready for hosted verification. Backend image remediation remains open. |
+| 10 Product and UI | Published browser journeys passed. Local frontend regression and build passed again. |
+| 11 Reliability | Published synthetic tests passed. Changed manifests still require a hosted rerun. Production capacity remains unmeasured. |
+| 12 Documentation and learning | Draft deliverables implemented and validated against source and OpenAPI. Final security and runtime reconciliation awaits the hosted checkpoint. |
+
+Trivy reported 83 backend OS findings, with 81 detailed rows visible and checked against Debian. The critical libxml2 issue and supported alternatives are documented. No runtime package changes were selected. Six workload roots are now explicitly read-only, and the two non-secret API settings flagged by a ConfigMap heuristic are scoped to the API Deployment as ordinary environment values. Standalone Trivy 0.69.3 scanned 14 manifest files and found zero high or critical findings, down from seven in the published baseline. [Remediation report](docs/SECURITY_REMEDIATION.md) [Per-finding inventory](docs/SECURITY_BASELINE_FINDINGS.md)
+
+Local checks passed for 10 focused backend tests (7 deselected), 119 frontend tests across 13 files, TypeScript and Vite build, lint with four existing warnings, all four Compose configuration profiles, Kubernetes static validation (32 local, 32 CI, 46 monitoring objects), and 55 documented API operations matched to OpenAPI. OCR exercised deterministic data and timeout handling in this local selection. Full service-backed regression, real OCR, Alembic database checks, the image and hosted manifest scans, and Kubernetes runtime acceptance for the changes await hosted CI. The local Docker daemon was unavailable and startup was outside this assignment.
+
+Publication checkpoints are **security hardening and scan evidence** and **Phase 12 documentation and learning materials**. Both require approval before push. The published baseline's hosted result remains the latest verified run.

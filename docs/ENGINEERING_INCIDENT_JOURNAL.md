@@ -277,3 +277,11 @@ docker stats --no-stream --format '{{.Name}} {{.MemUsage}}'
 13. **Beginner explanation.** The alert simulator needs a scratch database even though it reads its rules from a file.
 14. **Interview Q&A.** Why use a separate writable volume? It limits which paths a hardened container can modify.
 15. **Exercise.** Sketch a container with a protected configuration mount and a disposable workspace for generated files.
+
+## 2026-12-03 — Backend advisory and manifest scan triage
+
+The published CI job reported 83 OS findings, while the available table shows 81 package/CVE pairs. Debian confirmed the critical installed libxml2 package is vulnerable. Package metadata traces the dependency through Tesseract's CLI and libarchive. Debian's fixed source is in a different suite and an upgrade within Trixie does not supply that fix. Image candidates still need measured scans, OCR comparison and runtime compatibility.
+
+Trivy KSV-0014 named six supporting containers. Their roots are configured read-only with bounded scratch where required. KSV-0109 matched a literal token duration and public recovery route. Both remain ordinary API environment settings. No scanner exception was added.
+
+The local kubectl render first failed because Windows restricted path resolution. The approved static rerun rendered 32 local, 32 CI and 46 monitoring resources. Checksum-verified Trivy 0.69.3 passed the local manifest gate with zero high or critical findings across 14 files. The Docker daemon was unavailable, leaving image and live workload verification pending. [Investigation and evidence](SECURITY_REMEDIATION.md)
