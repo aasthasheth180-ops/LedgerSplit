@@ -12,7 +12,8 @@ RUN apk upgrade --no-cache \
         ninja \
         git \
         pkgconf \
-        leptonica-dev
+        leptonica-dev \
+        tesseract-ocr-data-eng
 
 WORKDIR /src
 
@@ -45,7 +46,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PATH="/opt/tesseract/bin:${PATH}" \
     LD_LIBRARY_PATH="/opt/tesseract/lib" \
-    TESSDATA_PREFIX="/usr/share/tessdata"
+    TESSDATA_PREFIX="/opt/tesseract/share/tessdata"
 
 LABEL org.ledgersplit.ocr.version="5.5.5" \
       org.ledgersplit.ocr.source="https://github.com/tesseract-ocr/tesseract" \
@@ -56,10 +57,11 @@ RUN apk upgrade --no-cache \
         leptonica \
         libstdc++ \
         libgcc \
-        libgomp \
-        tesseract-ocr-data-eng
+        libgomp
 
 COPY --from=ocr-builder /opt/tesseract /opt/tesseract
+
+COPY --from=ocr-builder /usr/share/tessdata/eng.traineddata /opt/tesseract/share/tessdata/eng.traineddata
 
 RUN tesseract --version \
     && tesseract --version 2>&1 | grep -E '^tesseract 5\.5\.5([[:space:]]|$)' \
