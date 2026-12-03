@@ -1,0 +1,166 @@
+name: LedgerSplit CI
+
+on:
+  pull_request:
+  push:
+    branches: ['feature/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      DATABASE_URL: postgresql+psycopg://ledger:ci-only-ledger@127.0.0.1:5432/ledgersplit_ci_dev
+      TEST_DATABASE_URL: postgresql+psycopg://ledger:ci-only-ledger@127.0.0.1:5432/ledgersplit_test_db
+      TEST_REDIS_URL: redis://127.0.0.1:6379/15
+      TEST_KAFKA_BOOTSTRAP_SERVERS: 127.0.0.1:19092
+      TEST_DOCUMENT_OCR_CONTAINER: ledgersplit-ci-ocr
+      JWT_SECRET_KEY: ci-synthetic-only-not-a-production-credential
+    services:
+      db:
+        image: postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
+        env:
+          POSTGRES_USER: ledger
+          POSTGRES_PASSWORD: ci-only-ledger
+          POSTGRES_DB: ledgersplit_test_db
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U ledger -d ledgersplit_test_db" --health-interval 5s --health-timeout 3s --health-retries 20
+      redis:
+        image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+        ports: ['6379:6379']
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
+        with: {python-version: '3.14.7', cache: pip}
+      - name: Install, lint and audit
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pip install ruff==0.11.13 pip-audit==2.9.0
+          ruff check --select E9,F63,F7,F821 app scripts tests
+          pip-audit --strict -r requirements.txt
+      - name: Start fixture and event services
+        env:
+          POSTGRES_PASSWORD: ci-only-ledger
+          DOCKER_JWT_SECRET: ci-synthetic-only-not-a-production-credential
+        run: |
+          docker compose -p ledgersplit-ci -f compose.yaml -f compose.kafka.yaml up -d --wait kafka
+          docker build -t ledgersplit-backend:"$GITHUB_SHA" .
+          docker run --detach --name "$TEST_DOCUMENT_OCR_CONTAINER" --entrypoint sleep ledgersplit-backend:"$GITHUB_SHA" infinity
+          docker exec "$TEST_DOCUMENT_OCR_CONTAINER" tesseract --version
+          python -c 'import os; from kafka.admin import KafkaAdminClient; from redis import Redis; assert Redis.from_url(os.environ["TEST_REDIS_URL"]).ping(); client=KafkaAdminClient(bootstrap_servers=os.environ["TEST_KAFKA_BOOTSTRAP_SERVERS"]); client.list_topics(); client.close()'
+      - name: Validate isolated database and both migration paths
+        run: |
+          python -c 'import os; from sqlalchemy import create_engine,text; from sqlalchemy.engine import make_url; t=make_url(os.environ["TEST_DATABASE_URL"]); assert t.database=="ledgersplit_test_db" and t.database!=make_url(os.environ["DATABASE_URL"]).database; c=create_engine(t).connect(); assert c.scalar(text("SELECT current_database()"))==t.database'
+          python -m alembic -c alembic_test.ini upgrade head
+          python -m alembic -c alembic_test.ini check
+          python -c 'import os; from sqlalchemy import create_engine; from sqlalchemy.engine import make_url; u=make_url(os.environ["TEST_DATABASE_URL"]); c=create_engine(u,isolation_level="AUTOCOMMIT").connect(); c.exec_driver_sql("CREATE DATABASE ledgersplit_ci_dev"); c.close()'
+          python -m alembic upgrade 6c0af87de102
+          python -m alembic upgrade head
+          python -m alembic check
+      - name: Full backend regression
+        run: |
+          python -m pytest -q --junitxml=/tmp/ledgersplit-pytest.xml
+          python -c 'import xml.etree.ElementTree as E; s=E.parse("/tmp/ledgersplit-pytest.xml").findall(".//testsuite"); assert s and sum(int(x.get("tests",0)) for x in s)>=822 and all(int(x.get("skipped",0))==0 for x in s)'
+      - name: Publish sanitized suite summary
+        if: always()
+        run: |
+          mkdir -p ci-report
+          python -c 'from pathlib import Path; import xml.etree.ElementTree as E; p=Path("/tmp/ledgersplit-pytest.xml"); print([{k:v for k,v in s.attrib.items() if k in ("tests","failures","errors","skipped","time")} for s in E.parse(p).findall(".//testsuite")] if p.exists() else "Regression did not produce a report")' > ci-report/backend.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with: {name: 'backend-${{ github.sha }}', path: ci-report/backend.txt, retention-days: 3}
+
+  frontend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with: {node-version: '24.13.0', cache: npm, cache-dependency-path: frontend/package-lock.json}
+      - run: |
+          npm ci
+          npm run lint
+          npx --no-install tsc -b
+          npm run test
+          npm run build
+          npm audit --audit-level=high
+        working-directory: frontend
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: {name: 'frontend-${{ github.sha }}', path: frontend/dist, retention-days: 3}
+
+  kubernetes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
+        with: {python-version: '3.14.7'}
+      - name: Install pinned tools
+        run: |
+          install_dir="$(mktemp -d)"
+          cd "$install_dir"
+          curl --fail --silent --show-error --location --remote-name https://github.com/kubernetes-sigs/kind/releases/download/v0.30.0/kind-linux-amd64
+          curl --fail --silent --show-error --location --remote-name https://github.com/kubernetes-sigs/kind/releases/download/v0.30.0/kind-linux-amd64.sha256sum
+          sha256sum -c kind-linux-amd64.sha256sum
+          sudo install kind-linux-amd64 /usr/local/bin/kind
+          python -m pip install PyYAML==6.0.3
+      - name: Render and build Git-addressed images
+        env:
+          POSTGRES_PASSWORD: ci-only-ledger
+          DOCKER_JWT_SECRET: ci-synthetic-only-not-a-production-credential
+        run: |
+          docker compose config --quiet
+          docker compose -f compose.yaml -f compose.load.yaml config --quiet
+          docker compose -f compose.yaml -f compose.kafka.yaml config --quiet
+          docker compose -f compose.monitoring.yaml config --quiet
+          python -m scripts.k8s_validate local ci monitoring
+          docker build -t ledgersplit-backend:"$GITHUB_SHA" .
+          docker build -t ledgersplit-frontend:"$GITHUB_SHA" frontend
+          mkdir -p ci-report
+          docker image inspect --format '{{.Id}} {{json .RepoTags}}' ledgersplit-backend:"$GITHUB_SHA" ledgersplit-frontend:"$GITHUB_SHA" > ci-report/images.txt
+          sha256sum ci-report/images.txt > ci-report/images.txt.sha256
+      - name: Scan container images and manifests
+        env:
+          TRIVY_IMAGE: ghcr.io/aquasecurity/trivy:0.69.3@sha256:7228e304ae0f610a1fad937baa463598cadac0c2ac4027cc68f3a8b997115689
+        run: |
+          for component in backend frontend; do
+            docker save -o "/tmp/ledgersplit-$component.tar" "ledgersplit-$component:$GITHUB_SHA"
+            docker run --rm -v "/tmp/ledgersplit-$component.tar:/image.tar:ro" "$TRIVY_IMAGE" image --input /image.tar --scanners vuln --severity HIGH,CRITICAL --exit-code 1
+          done
+          docker run --rm -v "$PWD/k8s:/scan:ro" "$TRIVY_IMAGE" config --severity HIGH,CRITICAL --exit-code 1 /scan
+      - name: Create disposable kind cluster with Calico
+        run: |
+          kind create cluster --name ledgersplit-ci --config k8s/kind-ci.yaml --image kindest/node:v1.34.0@sha256:7416a61b42b1662ca6ca89f02028ac133a309a2a30ba309614e8ec94d976dc5a
+          curl --fail --silent --show-error --location https://raw.githubusercontent.com/projectcalico/calico/v3.31.0/manifests/calico.yaml -o /tmp/ledgersplit-calico.yaml
+          echo '1990b1cec14002790718bb960b1b8445eb7b896cd16c32e952309f35a9026981  /tmp/ledgersplit-calico.yaml' | sha256sum -c -
+          kubectl --context kind-ledgersplit-ci apply -f /tmp/ledgersplit-calico.yaml
+          kubectl --context kind-ledgersplit-ci wait node --all --for=condition=Ready --timeout=240s
+          kind load docker-image --name ledgersplit-ci ledgersplit-backend:"$GITHUB_SHA" ledgersplit-frontend:"$GITHUB_SHA"
+      - name: Validate server schema and deploy behind migration gates
+        run: |
+          kubectl --context kind-ledgersplit-ci create namespace ledgersplit-ci
+          kubectl --context kind-ledgersplit-ci apply --dry-run=server --validate=strict -k k8s/overlays/ci
+          python -m scripts.generate_k8s_secrets --environment ci
+          python -m scripts.k8s_deploy --profile ci --context kind-ledgersplit-ci --image-tag "$GITHUB_SHA" --secret-file k8s/overlays/ci/secrets.env
+          python -m scripts.k8s_smoke
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with: {name: 'images-${{ github.sha }}', path: ci-report, retention-days: 3, if-no-files-found: ignore}
+      - name: Stop disposable CI cluster
+        if: always()
+        run: |
+          if command -v kind && kind get clusters | grep -Fxq ledgersplit-ci; then
+            kind delete cluster --name ledgersplit-ci
+          fi
