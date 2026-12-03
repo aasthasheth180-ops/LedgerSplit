@@ -57,6 +57,7 @@ jobs:
           docker build -t ledgersplit-backend:"$GITHUB_SHA" .
           docker run --detach --name "$TEST_DOCUMENT_OCR_CONTAINER" --entrypoint sleep ledgersplit-backend:"$GITHUB_SHA" infinity
           docker exec "$TEST_DOCUMENT_OCR_CONTAINER" tesseract --version
+          docker exec "$TEST_DOCUMENT_OCR_CONTAINER" python -c 'from importlib.util import find_spec; assert find_spec("pip") is None'
           python -c 'import os; from kafka.admin import KafkaAdminClient; from redis import Redis; assert Redis.from_url(os.environ["TEST_REDIS_URL"]).ping(); client=KafkaAdminClient(bootstrap_servers=os.environ["TEST_KAFKA_BOOTSTRAP_SERVERS"]); client.list_topics(); client.close()'
       - name: Validate isolated database and both migration paths
         run: |

@@ -8,7 +8,10 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-reco
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+# Keep build-time package installers and their vendored libraries out of the runtime.
+RUN pip install --no-cache-dir -r requirements.txt \
+    && python -m pip uninstall --yes pip \
+    && rm -f /usr/local/lib/python3.14/ensurepip/_bundled/pip-*.whl
 
 COPY app app
 COPY alembic alembic
