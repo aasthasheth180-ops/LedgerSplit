@@ -1,11 +1,11 @@
-name: LedgerSplit Runtime Comparison
+name: LedgerSplit Alpine Verification
 
 on:
   push:
     branches:
       - feature/ledgersplit-v2
     paths:
-      - Dockerfile.alpine
+      - Dockerfile
       - .github/workflows/runtime-comparison.yml
   workflow_dispatch:
 
@@ -21,10 +21,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runtime: debian
-            dockerfile: Dockerfile
           - runtime: alpine
-            dockerfile: Dockerfile.alpine
+            dockerfile: Dockerfile
 
     env:
       IMAGE_NAME: ledgersplit-candidate:${{ matrix.runtime }}
