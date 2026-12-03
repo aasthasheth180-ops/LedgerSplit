@@ -27,6 +27,7 @@ RUN git init tesseract \
 RUN cmake -S /src/tesseract -B /src/build -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_PREFIX=/opt/tesseract \
+        -DCMAKE_INSTALL_RPATH=/opt/tesseract/lib \
         -DBUILD_SHARED_LIBS=ON \
         -DBUILD_TRAINING_TOOLS=OFF \
         -DBUILD_TESTS=OFF \
