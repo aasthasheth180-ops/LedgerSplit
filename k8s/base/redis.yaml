@@ -90,6 +90,7 @@ spec:
 
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
 
           volumeMounts:
             - name: redis-data

@@ -53,6 +53,10 @@ spec:
                 name: ledgersplit-config
 
           env:
+            - name: ACCESS_TOKEN_EXPIRE_MINUTES
+              value: "30"
+            - name: PASSWORD_RESET_URL_BASE
+              value: "http://localhost:8080/reset-password"
             - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:

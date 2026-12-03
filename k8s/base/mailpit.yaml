@@ -48,6 +48,10 @@ spec:
       terminationGracePeriodSeconds: 30
 
       securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
         seccompProfile:
           type: RuntimeDefault
 
@@ -76,6 +80,7 @@ spec:
 
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop:
                 - ALL
@@ -103,3 +108,9 @@ spec:
             periodSeconds: 5
             timeoutSeconds: 2
             failureThreshold: 3
+
+          volumeMounts:
+            - {name: smtp-scratch, mountPath: /tmp}
+      volumes:
+        - name: smtp-scratch
+          emptyDir: {sizeLimit: 128Mi}

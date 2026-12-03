@@ -93,3 +93,5 @@ Pending:
 - Network isolation
 - Financial concurrency and recovery
 - Deployment rollout and rollback
+
+See the [security remediation checkpoint](../docs/SECURITY_REMEDIATION.md) for workload-specific writable paths, scan evidence and the status of hosted runtime re-verification.

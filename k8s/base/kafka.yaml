@@ -123,6 +123,8 @@ spec:
 
             - name: KAFKA_HEAP_OPTS
               value: "-Xms256m -Xmx512m"
+            - name: LOG_DIR
+              value: "/tmp/kafka-logs"
 
           resources:
             requests:
@@ -134,10 +136,15 @@ spec:
 
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
 
           volumeMounts:
             - name: kafka-data
               mountPath: /var/lib/kafka/data
+            - name: kafka-generated-config
+              mountPath: /opt/kafka/config
+            - name: kafka-runtime
+              mountPath: /tmp
 
           startupProbe:
             exec:
@@ -160,6 +167,12 @@ spec:
             periodSeconds: 30
             timeoutSeconds: 10
             failureThreshold: 3
+
+      volumes:
+        - name: kafka-generated-config
+          emptyDir: {sizeLimit: 16Mi}
+        - name: kafka-runtime
+          emptyDir: {sizeLimit: 128Mi}
 
   volumeClaimTemplates:
     - metadata:

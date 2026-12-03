@@ -99,10 +99,13 @@ spec:
 
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
 
           volumeMounts:
             - name: postgres-data
               mountPath: /var/lib/postgresql
+            - name: postgres-runtime
+              mountPath: /run/postgresql
 
           startupProbe:
             exec:
@@ -131,6 +134,10 @@ spec:
             periodSeconds: 5
             timeoutSeconds: 3
             failureThreshold: 3
+
+      volumes:
+        - name: postgres-runtime
+          emptyDir: {sizeLimit: 16Mi}
 
   volumeClaimTemplates:
     - metadata:

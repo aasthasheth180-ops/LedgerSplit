@@ -54,6 +54,10 @@ def validate(objects):
             for claim in spec["volumeClaimTemplates"]:
                 volumes.add(claim["metadata"]["name"])
                 assert claim["spec"]["resources"]["requests"]["storage"], name
+        for container in (*pod["containers"], *pod.get("initContainers", [])):
+            assert container.get("securityContext", {}).get("readOnlyRootFilesystem") is True, (
+                name, container["name"]
+            )
         for container in pod["containers"]:
             assert not container["image"].endswith(":latest"), name
             for key in ("requests", "limits"):

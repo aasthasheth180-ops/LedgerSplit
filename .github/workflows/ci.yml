@@ -55,7 +55,7 @@ jobs:
         run: |
           docker compose -p ledgersplit-ci -f compose.yaml -f compose.kafka.yaml up -d --wait kafka
           docker build -t ledgersplit-backend:"$GITHUB_SHA" .
-          docker run --detach --name "$TEST_DOCUMENT_OCR_CONTAINER" --entrypoint sleep ledgersplit-backend:"$GITHUB_SHA" infinity
+          docker run --detach --read-only --tmpfs /tmp:rw,nosuid,nodev,size=64m --name "$TEST_DOCUMENT_OCR_CONTAINER" --entrypoint sleep ledgersplit-backend:"$GITHUB_SHA" infinity
           docker exec "$TEST_DOCUMENT_OCR_CONTAINER" tesseract --version
           docker exec "$TEST_DOCUMENT_OCR_CONTAINER" python -c 'from importlib.util import find_spec; assert find_spec("pip") is None'
           python -c 'import os; from kafka.admin import KafkaAdminClient; from redis import Redis; assert Redis.from_url(os.environ["TEST_REDIS_URL"]).ping(); client=KafkaAdminClient(bootstrap_servers=os.environ["TEST_KAFKA_BOOTSTRAP_SERVERS"]); client.list_topics(); client.close()'
@@ -71,7 +71,7 @@ jobs:
       - name: Full backend regression
         run: |
           python -m pytest -q --junitxml=/tmp/ledgersplit-pytest.xml
-          python -c 'import xml.etree.ElementTree as E; s=E.parse("/tmp/ledgersplit-pytest.xml").findall(".//testsuite"); assert s and sum(int(x.get("tests",0)) for x in s)>=822 and all(int(x.get("skipped",0))==0 for x in s)'
+          python -c 'import xml.etree.ElementTree as E; s=E.parse("/tmp/ledgersplit-pytest.xml").findall(".//testsuite"); assert s and sum(int(x.get("tests",0)) for x in s)>=916 and all(int(x.get("skipped",0))==0 for x in s)'
       - name: Publish sanitized suite summary
         if: always()
         run: |
@@ -209,10 +209,24 @@ jobs:
           TRIVY_IMAGE: ghcr.io/aquasecurity/trivy:0.69.3@sha256:7228e304ae0f610a1fad937baa463598cadac0c2ac4027cc68f3a8b997115689
         run: |
           scan_status=0
+          mkdir -p ci-security
           for component in backend frontend; do
-            docker save -o "/tmp/ledgersplit-$component.tar" "ledgersplit-$component:$GITHUB_SHA"
-            docker run --rm -v "/tmp/ledgersplit-$component.tar:/image.tar:ro" "$TRIVY_IMAGE" image --input /image.tar --scanners vuln --severity HIGH,CRITICAL --exit-code 1 || scan_status=1
-            rm "/tmp/ledgersplit-$component.tar"
+            image="ledgersplit-$component:$GITHUB_SHA"
+            archive="/tmp/ledgersplit-$component.tar"
+            docker image inspect --format '{{.Id}} {{.Size}}' "$image" > "ci-security/$component-image.txt"
+            docker save -o "$archive" "$image"
+            docker run --rm -v "$archive:/image.tar:ro" "$TRIVY_IMAGE" image --input /image.tar --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --format json > "ci-security/$component.json" || scan_status=1
+            rm "$archive"
           done
-          docker run --rm -v "$PWD/k8s:/scan:ro" "$TRIVY_IMAGE" config --severity HIGH,CRITICAL --exit-code 1 /scan || scan_status=1
+          docker run --rm -v "$PWD/k8s:/scan:ro" "$TRIVY_IMAGE" config --severity HIGH,CRITICAL --exit-code 1 --format json /scan > ci-security/manifests.json || scan_status=1
+          for report in ci-security/*.json; do
+            echo "$report"
+            jq -r '.Results[]? | [.Target, (.Vulnerabilities // [] | length), (.Misconfigurations // [] | length)] | @tsv' "$report"
+          done
           exit "$scan_status"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && steps.build_images.outcome == 'success'
+        with:
+          name: security-${{ github.sha }}
+          path: ci-security
+          retention-days: 3
