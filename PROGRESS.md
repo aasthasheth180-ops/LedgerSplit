@@ -11,7 +11,9 @@ Local and hosted Kubernetes were intentionally left unstarted. Host samples rang
 
 Current evidence includes 111 focused backend tests and 119 frontend tests, all passing with zero skips, plus frontend lint, typecheck and build. All four applicable Compose configuration checks passed. The full real-service backend regression and database-backed migration consistency checks remain pending.
 
-The pre-publication audit repeated those focused and frontend checks, verified one Alembic head and confirmed the public repository can use standard hosted runners. See the [publication plan](docs/GIT_PUBLICATION_PLAN.md) for the exact proposed files, commit messages and open verification risks. The index is empty and publication is awaiting approval.
+The approved [publication checkpoint](docs/GIT_PUBLICATION_PLAN.md) was pushed at `1ee32f556e7a8228151b2583f8c5d61dd2f5a2bc`. [Secret Security Scan](https://github.com/aasthasheth180-ops/LedgerSplit/actions/runs/47033476992) passed. The [first LedgerSplit CI run](https://github.com/aasthasheth180-ops/LedgerSplit/actions/runs/47033477331) passed frontend checks and built both images. Backend lint found ten undefined references in an unused test-file helper, before Docker OCR and regression. The image scan reported 84 OS findings and 7 Python findings, before kind startup.
+
+The corrective batch removes the unused helper while preserving its six neighboring tests, updates dependencies with available fixes and adds a same-origin hosted Playwright step. Required security scans still fail their job on findings. They run after the synthetic acceptance exercises so a finding does not suppress the runtime evidence. The corrected hosted results remain pending.
 
 # Phase 7 local implementation
 

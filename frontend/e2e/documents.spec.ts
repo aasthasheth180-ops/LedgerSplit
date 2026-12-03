@@ -2,15 +2,16 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { test, expect, type Page } from "@playwright/test";
 
-const base = "http://localhost:8080";
-const api = "http://127.0.0.1:18082";
+const sameOrigin = process.env.TEST_BROWSER_BASE_URL;
+const base = sameOrigin ?? "http://localhost:8080";
+const api = sameOrigin ? base + "/api" : "http://127.0.0.1:18082";
 const password = "SyntheticDocumentBrowser42!";
 
 test.skip(process.env.TEST_PHASE7_BROWSER !== "1", "Requires the isolated Phase 7 browser backend");
 test.use({ trace: "off", screenshot: "off" });
 
 function image(lines: string[]) {
-  return execFileSync("../.venv/Scripts/python.exe", [
+  return execFileSync(process.env.TEST_BROWSER_PYTHON ?? "../.venv/Scripts/python.exe", [
     "-c", [
       "import sys",
       "from PIL import Image, ImageDraw, ImageFont",
@@ -27,11 +28,13 @@ function image(lines: string[]) {
 
 async function login(page: Page, email: string) {
   page.setDefaultTimeout(15_000);
-  await page.route("**/api/**", async (route) => {
-    const url = new URL(route.request().url());
-    const response = await route.fetch({ url: api + url.pathname.slice(4) + url.search });
-    await route.fulfill({ response });
-  });
+  if (!sameOrigin) {
+    await page.route("**/api/**", async (route) => {
+      const url = new URL(route.request().url());
+      const response = await route.fetch({ url: api + url.pathname.slice(4) + url.search });
+      await route.fulfill({ response });
+    });
+  }
   await page.goto("/login", { waitUntil: "domcontentloaded" });
   await page.getByPlaceholder("you@example.com").fill(email);
   await page.getByPlaceholder("Enter your password", { exact: true }).fill(password);

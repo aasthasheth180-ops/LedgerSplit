@@ -187,3 +187,39 @@ docker stats --no-stream --format '{{.Name}} {{.MemUsage}}'
 13. **Beginner explanation.** Git and Docker package files for different purposes. Each has its own exclusion list.
 14. **Interview Q&A.** Can a file be outside Git but inside a Docker build context? Yes. The tools select their input independently.
 15. **Exercise.** Compare Git and Docker ignore rules for a fictitious credential filename on paper and name where each rule takes effect.
+
+## Incident 6 — First hosted regression stopped before test execution
+
+1. **Problem.** The backend job stopped during static analysis after installing dependencies.
+2. **Error.** Ruff reported ten F821 undefined names, including `Session` and `InvalidRefreshTokenError`.
+3. **Concepts.** Static name analysis, test collection, dead code and gated CI.
+4. **Hypotheses.** The file could have missing imports in a live test, or contain a function copied from the application.
+5. **Investigation.** Inspected hosted job steps and traced all diagnostics to one unreferenced function below the tests.
+6. **Commands.** `ruff check --select E9,F63,F7,F821 app scripts tests` checks syntax and unresolved names across all three trees. `pytest --collect-only -q tests/test_session_service.py` inventories tests without running fixtures.
+7. **Verified cause.** The unreferenced function used names absent from the test module and pytest did not collect it as a test.
+8. **Alternatives.** Supply its missing imports or remove the unused duplicate.
+9. **Selected solution.** Removed the unused function and retained the service, all assertions and the other refresh coverage.
+10. **Changes.** `tests/test_session_service.py`.
+11. **Verification.** Six tests still collect from the file. Hosted service-backed execution is pending.
+12. **Prevention.** Run the same static checks before publication.
+13. **Beginner explanation.** Test discovery can ignore a function even though a lint tool still checks its code.
+14. **Interview Q&A.** Why use both lint and tests? Tests exercise chosen paths. Static checks can detect defects in code tests never call.
+15. **Exercise.** Create an uncalled function with an undefined variable in a scratch project and compare pytest collection and Ruff output.
+
+## Incident 7 — Container scan found operating-system and Python advisories
+
+1. **Problem.** The first backend image scan failed before kind startup.
+2. **Error.** Trivy reported 84 high or critical OS findings and seven high Python findings.
+3. **Concepts.** Transitive dependencies, distro security updates, fixed-version metadata and CI failure isolation.
+4. **Hypotheses.** The release could contain vulnerable applications, transitive packages or base image packages awaiting updates.
+5. **Investigation.** Reviewed installed and fixed versions in the hosted scan and confirmed candidate Python releases on PyPI.
+6. **Commands.** `trivy image --input /image.tar --scanners vuln --severity HIGH,CRITICAL --exit-code 1` scans a built archive and fails on high or critical findings. `apt-get upgrade -y` refreshes installed Debian packages against the configured package sources.
+7. **Verified cause.** The built image contained package versions that matched the scanner's advisory database. Several entries did not list a fixed Debian package.
+8. **Alternatives.** Update packages, switch to another supported base after compatibility testing, or wait for upstream fixes. Suppressing findings would remove evidence.
+9. **Selected solution.** Updated fixable Python pins, refreshed Debian packages during the build, and removed unused runtime setuptools. Retained the required scan while allowing synthetic runtime checks to collect independent results.
+10. **Changes.** `Dockerfile`, `requirements.txt` and `.github/workflows/ci.yml`.
+11. **Verification.** The first scan failure is confirmed. The corrected image and scans need a hosted run.
+12. **Prevention.** Review both dependency and image advisories, including transitive libraries and packages inherited from the base.
+13. **Beginner explanation.** An image packages the whole runtime. A dependency can be vulnerable even if the project never names it directly.
+14. **Interview Q&A.** What do you do when a scan has no fixed version? Confirm affectedness and upstream status, assess replacement or containment, and report the unresolved risk.
+15. **Exercise.** Given two synthetic scan entries, look up which has a fixed release and write the verification you would require for each.

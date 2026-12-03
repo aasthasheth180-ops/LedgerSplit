@@ -42,12 +42,12 @@ jobs:
         with: {persist-credentials: false}
       - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
         with: {python-version: '3.14.7', cache: pip}
-      - name: Install, lint and audit
+      - name: Install and lint
+        id: backend_install
         run: |
           python -m pip install -r requirements.txt
           python -m pip install ruff==0.11.13 pip-audit==2.9.0
           ruff check --select E9,F63,F7,F821 app scripts tests
-          pip-audit --strict -r requirements.txt
       - name: Start fixture and event services
         env:
           POSTGRES_PASSWORD: ci-only-ledger
@@ -76,6 +76,9 @@ jobs:
         run: |
           mkdir -p ci-report
           python -c 'from pathlib import Path; import xml.etree.ElementTree as E; p=Path("/tmp/ledgersplit-pytest.xml"); print([{k:v for k,v in s.attrib.items() if k in ("tests","failures","errors","skipped","time")} for s in E.parse(p).findall(".//testsuite")] if p.exists() else "Regression did not produce a report")' > ci-report/backend.txt
+      - name: Audit Python dependencies
+        if: always() && steps.backend_install.outcome == 'success'
+        run: pip-audit --strict -r requirements.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with: {name: 'backend-${{ github.sha }}', path: ci-report/backend.txt, retention-days: 3}
@@ -101,7 +104,7 @@ jobs:
 
   kubernetes:
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
         with: {persist-credentials: false}
@@ -117,6 +120,7 @@ jobs:
           sudo install kind-linux-amd64 /usr/local/bin/kind
           python -m pip install PyYAML==6.0.3
       - name: Render and build Git-addressed images
+        id: build_images
         env:
           POSTGRES_PASSWORD: ci-only-ledger
           DOCKER_JWT_SECRET: ci-synthetic-only-not-a-production-credential
@@ -131,15 +135,6 @@ jobs:
           mkdir -p ci-report
           docker image inspect --format '{{.Id}} {{json .RepoTags}}' ledgersplit-backend:"$GITHUB_SHA" ledgersplit-frontend:"$GITHUB_SHA" > ci-report/images.txt
           sha256sum ci-report/images.txt > ci-report/images.txt.sha256
-      - name: Scan container images and manifests
-        env:
-          TRIVY_IMAGE: ghcr.io/aquasecurity/trivy:0.69.3@sha256:7228e304ae0f610a1fad937baa463598cadac0c2ac4027cc68f3a8b997115689
-        run: |
-          for component in backend frontend; do
-            docker save -o "/tmp/ledgersplit-$component.tar" "ledgersplit-$component:$GITHUB_SHA"
-            docker run --rm -v "/tmp/ledgersplit-$component.tar:/image.tar:ro" "$TRIVY_IMAGE" image --input /image.tar --scanners vuln --severity HIGH,CRITICAL --exit-code 1
-          done
-          docker run --rm -v "$PWD/k8s:/scan:ro" "$TRIVY_IMAGE" config --severity HIGH,CRITICAL --exit-code 1 /scan
       - name: Create disposable kind cluster with Calico
         run: |
           kind create cluster --name ledgersplit-ci --config k8s/kind-ci.yaml --image kindest/node:v1.34.0@sha256:7416a61b42b1662ca6ca89f02028ac133a309a2a30ba309614e8ec94d976dc5a
@@ -155,6 +150,23 @@ jobs:
           python -m scripts.generate_k8s_secrets --environment ci
           python -m scripts.k8s_deploy --profile ci --context kind-ledgersplit-ci --image-tag "$GITHUB_SHA" --secret-file k8s/overlays/ci/secrets.env
           python -m scripts.k8s_smoke
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with: {node-version: '24.13.0', cache: npm, cache-dependency-path: frontend/package-lock.json}
+      - name: Exercise real desktop and mobile browser flows
+        working-directory: frontend
+        env:
+          TEST_BROWSER_BASE_URL: http://localhost:8080
+          TEST_BROWSER_PYTHON: python
+          TEST_PHASE7_BROWSER: '1'
+        run: |
+          npm ci
+          npm exec -- playwright install --with-deps chromium
+          python -m pip install "$(grep '^Pillow==' ../requirements.txt)"
+          kubectl --context kind-ledgersplit-ci -n ledgersplit-ci port-forward svc/frontend 8080:80 >/tmp/ledgersplit-browser-forward.log 2>&1 &
+          forward_pid=$!
+          trap 'kill "$forward_pid" 2>/dev/null || true' EXIT
+          curl --fail --silent --show-error --retry 10 --retry-connrefused http://localhost:8080/api/health/ready >/dev/null
+          npm exec -- playwright test --trace off
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with: {name: 'images-${{ github.sha }}', path: ci-report, retention-days: 3, if-no-files-found: ignore}
@@ -164,3 +176,16 @@ jobs:
           if command -v kind && kind get clusters | grep -Fxq ledgersplit-ci; then
             kind delete cluster --name ledgersplit-ci
           fi
+      - name: Scan container images and manifests
+        if: always() && steps.build_images.outcome == 'success'
+        env:
+          TRIVY_IMAGE: ghcr.io/aquasecurity/trivy:0.69.3@sha256:7228e304ae0f610a1fad937baa463598cadac0c2ac4027cc68f3a8b997115689
+        run: |
+          scan_status=0
+          for component in backend frontend; do
+            docker save -o "/tmp/ledgersplit-$component.tar" "ledgersplit-$component:$GITHUB_SHA"
+            docker run --rm -v "/tmp/ledgersplit-$component.tar:/image.tar:ro" "$TRIVY_IMAGE" image --input /image.tar --scanners vuln --severity HIGH,CRITICAL --exit-code 1 || scan_status=1
+            rm "/tmp/ledgersplit-$component.tar"
+          done
+          docker run --rm -v "$PWD/k8s:/scan:ro" "$TRIVY_IMAGE" config --severity HIGH,CRITICAL --exit-code 1 /scan || scan_status=1
+          exit "$scan_status"

@@ -17,7 +17,7 @@ export default defineConfig({
   reporter: 'list',
 
   use: {
-    baseURL: 'http://localhost:8081',
+    baseURL: process.env.TEST_BROWSER_BASE_URL ?? 'http://localhost:8081',
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
   },

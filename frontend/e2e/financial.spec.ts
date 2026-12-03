@@ -1,7 +1,7 @@
 import { test, expect, type Page } from '@playwright/test'
 
 const password = 'SyntheticE2ETest123!'
-const baseURL = 'http://localhost:8081'
+const baseURL = process.env.TEST_BROWSER_BASE_URL ?? 'http://localhost:8081'
 
 async function register(page: Page, name: string, email: string) {
   await page.goto('/register')
