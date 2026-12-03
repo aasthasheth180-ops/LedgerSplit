@@ -214,6 +214,44 @@ jobs:
 
           python -c 'import xml.etree.ElementTree as E; s=E.parse("runtime-report/ocr-tests.xml").findall(".//testsuite"); assert s; assert sum(int(x.get("tests",0)) for x in s)==11; assert all(int(x.get(k,0))==0 for x in s for k in ("failures","errors","skipped")); print("All 11 financial document tests passed")'
 
+      - name: Run full backend regression inside Alpine
+        if: matrix.runtime == 'alpine'
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p runtime-report/alpine
+          chmod 777 runtime-report/alpine
+
+          docker run --rm \
+            --network host \
+            --read-only \
+            --tmpfs /tmp:rw,nosuid,nodev,size=256m \
+            -v "$GITHUB_WORKSPACE:/workspace:ro" \
+            -v "$GITHUB_WORKSPACE/runtime-report/alpine:/reports:rw" \
+            -w /workspace \
+            -e PYTHONPATH=/workspace \
+            -e DATABASE_URL \
+            -e TEST_DATABASE_URL \
+            -e TEST_REDIS_URL \
+            -e TEST_KAFKA_BOOTSTRAP_SERVERS \
+            -e JWT_SECRET_KEY \
+            -e TEST_DOCUMENT_OCR_DIRECT=1 \
+            --entrypoint sh \
+            "$IMAGE_NAME" -ec '
+              python -m alembic -c alembic_test.ini upgrade head
+              python -m alembic -c alembic_test.ini check
+              python -m alembic upgrade head
+              python -m alembic check
+
+              python -m pytest tests \
+                -p no:cacheprovider \
+                --durations=20 \
+                --junitxml=/reports/alpine-tests.xml
+            ' | tee runtime-report/alpine-tests.txt
+
+          python -c 'import xml.etree.ElementTree as E; s=E.parse("runtime-report/alpine/alpine-tests.xml").findall(".//testsuite"); assert s; n=sum(int(x.get("tests",0)) for x in s); assert n>=916, n; assert all(int(x.get(k,0))==0 for x in s for k in ("failures","errors","skipped")); print(f"Alpine regression passed: {n} tests, zero failures, errors or skips")'
+
       - name: Record installed OS packages
         if: always()
         run: |

@@ -50,6 +50,9 @@ class FixtureOCR:
 
     def recognize(self, image):
         assert image.startswith(b"\x89PNG")
+        if os.getenv("TEST_DOCUMENT_OCR_DIRECT") == "1":
+            return TesseractOCR().recognize(image)
+
         container = os.getenv("TEST_DOCUMENT_OCR_CONTAINER")
         if container:
             result = subprocess.run(
