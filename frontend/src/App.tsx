@@ -3,6 +3,7 @@ import { lazy, Suspense } from "react";
 import { BrowserRouter, Routes, Route } from "react-router-dom";
 
 import { AuthProvider } from "./context/AuthContext";
+import { workspaceRoutes } from "./workspaceRoutes";
 import ProtectedRoute from "./components/auth/ProtectedRoute";
 
 const LandingPage = lazy(() => import("./pages/LandingPage"));
@@ -11,19 +12,6 @@ const RegisterPage = lazy(() => import("./pages/RegisterPage"));
 const ForgotPasswordPage = lazy(() => import("./pages/ForgotPasswordPage"));
 const ResetPasswordPage = lazy(() => import("./pages/ResetPasswordPage"));
 const FAQPage = lazy(() => import("./pages/FAQPage"));
-
-const FinancialDocumentsPage = lazy(() => import("./pages/FinancialDocumentsPage"));
-const FinancialAuditPage = lazy(() => import("./pages/FinancialAuditPage"));
-const ExpensesPage = lazy(() => import("./pages/ExpensesPage"));
-const AddExpensePage = lazy(() => import("./pages/AddExpensePage"));
-const GroupsPage = lazy(() => import("./pages/GroupsPage"));
-const CreateGroupPage = lazy(() => import("./pages/CreateGroupPage"));
-const BalancesPage = lazy(() => import("./pages/BalancesPage"));
-const PaymentRequestsPage = lazy(() => import("./pages/PaymentRequestsPage"));
-const CreatePaymentRequestPage = lazy(
-  () => import("./pages/CreatePaymentRequestPage")
-);
-const SettingsPage = lazy(() => import("./pages/SettingsPage"));
 
 function PageLoader() {
   return (
@@ -58,22 +46,7 @@ export default function App() {
             <Route path="/faq" element={<FAQPage />} />
 
             <Route element={<ProtectedRoute />}>
-              <Route path="/expenses" element={<ExpensesPage />} />
-              <Route path="/financial-documents" element={<FinancialDocumentsPage />} />
-              <Route path="/financial-history" element={<FinancialAuditPage />} />
-              <Route path="/expenses/add" element={<AddExpensePage />} />
-              <Route path="/groups" element={<GroupsPage />} />
-              <Route path="/groups/new" element={<CreateGroupPage />} />
-              <Route path="/balances" element={<BalancesPage />} />
-              <Route
-                path="/payment-requests"
-                element={<PaymentRequestsPage />}
-              />
-              <Route
-                path="/payment-requests/new"
-                element={<CreatePaymentRequestPage />}
-              />
-              <Route path="/settings" element={<SettingsPage />} />
+              {workspaceRoutes.map(route => <Route key={route.path} {...route} />)}
             </Route>
           </Routes>
         </Suspense>

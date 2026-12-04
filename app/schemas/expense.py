@@ -95,6 +95,7 @@ class ExpenseResponse(BaseModel):
 
     created_at: datetime
     splits: list[ExpenseSplitResponse]
+    receipt_document_id: str | None = None
 
 class ExpenseUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")

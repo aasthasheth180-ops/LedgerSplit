@@ -1,19 +1,32 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import FinancialDocumentsPage from "./FinancialDocumentsPage";
 
 const { request } = vi.hoisted(() => ({ request: vi.fn() }));
-vi.mock("../hooks/useApi", () => ({ useApi: () => ({ request }) }));
-vi.mock("../hooks/useGroups", () => ({
-  useGroups: () => ({
+const groupState = vi.hoisted(() => vi.fn());
+vi.mock("../components/layout/AppHeader", () => ({ default: () => null }));
+vi.mock("../components/layout/AppSidebar", () => ({ default: () => null }));
+vi.mock("../components/background/WavyBackground", () => ({ default: () => null }));
+vi.mock("../hooks/useApi", () => {
+  const fetchDocument = (path: string, options?: RequestInit) => path.includes("/documents?kind=")
+    ? Promise.resolve({ items: [], next_cursor: null }) : request(path, options);
+  return { useApi: () => ({ request: fetchDocument }) };
+});
+vi.mock("../hooks/useGroups", () => ({ useGroups: groupState }));
+
+beforeEach(() => {
+  request.mockReset();
+  groupState.mockReturnValue({
     groups: [{ id: 1, name: "Test group", currency: "USD", members: [{ user_id: 2, full_name: "Test member" }] }],
     currentUserId: 2, isLoading: false, error: "",
-  }),
-}));
-
-beforeEach(() => request.mockReset());
-afterEach(cleanup);
+  });
+  vi.stubGlobal("URL", class extends URL {
+    static createObjectURL = vi.fn(() => "blob:mock-preview");
+    static revokeObjectURL = vi.fn();
+  });
+});
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 it("uploads a private receipt and previews corrected allocations", async () => {
   request.mockResolvedValueOnce({
@@ -22,22 +35,51 @@ it("uploads a private receipt and previews corrected allocations", async () => {
       items: [{ name: "Bread", quantity: "1", unit_price: "2.00", line_total: "2.00" }],
       confidence: { merchant: 91 }, warnings: [],
     },
-  }).mockResolvedValueOnce({ shares: { 2: "2.00" } });
+  }).mockResolvedValueOnce({ shares: { 2: "2.00" } }).mockResolvedValueOnce({ expense_id: 19 });
   render(<MemoryRouter><FinancialDocumentsPage /></MemoryRouter>);
   fireEvent.change(screen.getByLabelText("Group"), { target: { value: "1" } });
   const file = new File(["png"], "synthetic.png", { type: "image/png" });
   fireEvent.change(screen.getByLabelText("PNG or JPEG image"), { target: { files: [file] } });
-  fireEvent.click(screen.getByRole("button", { name: "Upload for OCR" }));
+  fireEvent.click(screen.getByRole("button", { name: "Scan Receipt" }));
   await screen.findByDisplayValue("OCR Market");
+  const itemTable = screen.getByRole("table", { name: "Itemized receipt" });
+  const itemName = within(itemTable).getByRole("textbox", { name: "Item name for item 1" });
+  fireEvent.click(within(itemTable).getByRole("button", { name: "Edit item 1" }));
+  expect(document.activeElement).toBe(itemName);
+  fireEvent.change(itemName, { target: { value: "Corrected bread" } });
+  fireEvent.click(screen.getByRole("button", { name: "Add item" }));
+  fireEvent.click(within(itemTable).getByRole("button", { name: "Remove item 2" }));
   fireEvent.change(screen.getByDisplayValue("OCR Market"), { target: { value: "Corrected Market" } });
+  fireEvent.click(screen.getByRole("button", { name: "Continue to Assign Members" }));
   fireEvent.change(screen.getByLabelText("Quantity for Test member"), { target: { value: "1" } });
   fireEvent.click(screen.getByRole("button", { name: "Preview shares" }));
   await screen.findByText("Test member / 2.00 USD");
   await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
   expect(request.mock.calls[0][1].body).toBe(file);
   expect(JSON.parse(request.mock.calls[1][1].body)).toMatchObject({
-    merchant: "Corrected Market", items: [{ assignments: [{ user_id: 2, quantity: "1" }] }],
+    merchant: "Corrected Market", items: [{ name: "Corrected bread", assignments: [{ user_id: 2, quantity: "1" }] }],
   });
+  fireEvent.click(screen.getByRole("button", { name: "Confirm & Create Expense" }));
+  await waitFor(() => expect(request.mock.calls[2][0]).toContain("/apply-receipt"));
+});
+
+
+it("reopens saved itemization and displays committed member shares", async () => {
+  request.mockImplementation((path: string) => Promise.resolve(path.endsWith("/image")
+    ? new Blob(["png"], { type: "image/png" })
+    : {
+      id: "saved-receipt", status: "applied", extraction: null, saved_shares: { 2: "2.00" },
+      reviewed: { merchant: "Sample shop", total: "2.00", currency: "USD",
+        items: [{ name: "Bread", quantity: "1", unit_price: "2.00", line_total: "2.00" }] },
+    }));
+  render(<MemoryRouter initialEntries={["/financial-documents?group=1&receipt=saved-receipt"]}>
+    <FinancialDocumentsPage />
+  </MemoryRouter>);
+  const table = await screen.findByRole("table", { name: "Itemized receipt" });
+  expect(within(table).getByText("Bread")).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Saved member breakdown" })).toBeTruthy();
+  expect(screen.getByText("Test member")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Confirm & Create Expense" })).toBeNull();
 });
 
 
@@ -67,4 +109,52 @@ it("shows payment matching warnings without confirming the payment", async () =>
   fireEvent.click(screen.getByRole("button", { name: "Check matching" }));
   expect((await screen.findByRole("alert")).textContent).toContain("currency mismatch");
   expect(request.mock.calls.map(([path]) => path)).not.toContainEqual(expect.stringContaining("/confirm"));
+});
+
+it("rejects oversized and unsupported files before submitting a valid drop", async () => {
+  request.mockResolvedValue({ id: "queued-fixture", status: "queued", extraction: null });
+  render(<MemoryRouter><FinancialDocumentsPage /></MemoryRouter>);
+  fireEvent.change(screen.getByLabelText("Group"), { target: { value: "1" } });
+  const input = screen.getByLabelText("PNG or JPEG image");
+  fireEvent.change(input, { target: { files: [new File(["text"], "notes.txt", { type: "text/plain" })] } });
+  expect(screen.getByRole("alert").textContent).toContain("PNG or JPEG");
+  fireEvent.change(input, { target: { files: [new File([new Uint8Array(4_000_001)], "too-large.png", { type: "image/png" })] } });
+  expect(screen.getByRole("alert").textContent).toContain("4 MB");
+  expect(request).not.toHaveBeenCalled();
+  const file = new File(["png"], "demo.png", { type: "image/png" });
+  fireEvent.drop(screen.getByText("Drop an image here"), { dataTransfer: { files: [file] } });
+  expect(screen.getByAltText("Selected document preview").getAttribute("src")).toBe("blob:mock-preview");
+  fireEvent.click(screen.getByRole("button", { name: "Scan Receipt" }));
+  expect(await screen.findAllByText("Queued for OCR")).toHaveLength(2);
+  expect(request.mock.calls[0][1].body).toBe(file);
+  const row = screen.getByRole("button", { name: "Receipt queued-f" }).closest("li")!;
+  expect(within(row).getByText("Queued for OCR")).toBeTruthy();
+  expect(within(row).queryByText("Ready for review")).toBeNull();
+});
+
+it("keeps the upload workspace visible and blocks submission before choosing a group", () => {
+  render(<MemoryRouter><FinancialDocumentsPage /></MemoryRouter>);
+  expect(screen.getByRole("heading", { name: "From image to review" })).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("PNG or JPEG image"), {
+    target: { files: [new File(["fixture"], "receipt.png", { type: "image/png" })] },
+  });
+  const upload = screen.getByRole<HTMLButtonElement>("button", { name: "Scan Receipt" });
+  expect(upload.disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText("Group"), { target: { value: "1" } });
+  expect(upload.disabled).toBe(false);
+  expect(request).not.toHaveBeenCalled();
+});
+
+it("shows a skeleton, group errors and the empty state", () => {
+  groupState.mockReturnValue({ groups: [], isLoading: true });
+  const page = render(<MemoryRouter><FinancialDocumentsPage /></MemoryRouter>);
+  expect(screen.getByRole("status").textContent).toContain("Loading groups");
+  const reload = vi.fn();
+  groupState.mockReturnValue({ groups: [], error: "Unable to load groups", reload });
+  page.rerender(<MemoryRouter><FinancialDocumentsPage /></MemoryRouter>);
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(reload).toHaveBeenCalledOnce();
+  groupState.mockReturnValue({ groups: [] });
+  page.rerender(<MemoryRouter><FinancialDocumentsPage /></MemoryRouter>);
+  expect(screen.getByText("Join or create a group to upload a document.")).toBeTruthy();
 });

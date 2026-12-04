@@ -1,12 +1,22 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { ClipboardCheck, FileScan, FileUp, Pencil, Plus, ReceiptText, Trash2 } from "lucide-react";
 import { useApi } from "../hooks/useApi";
 import { useGroups } from "../hooks/useGroups";
+import FinancialWorkspace, { actionClass, cardClass, fieldClass, mutedClass, WorkspaceSkeleton } from "../components/layout/FinancialWorkspace";
 
 type Document = {
   id: string;
+  expense_id?: number | null;
+  saved_shares?: Record<string, string>;
+  reviewed?: { merchant: string; description?: string; date?: string; currency: string; total: string; tax?: string; discount?: string; tip?: string; items: Item[] } | null;
   status: "queued" | "review" | "failed" | "applied";
   extraction: { fields: Record<string, string>; warnings: string[]; confidence: Record<string, number>; items: Item[] } | null;
+};
+type DocumentList = { items: Document[]; next_cursor: string | null };
+type SplitPreview = {
+  shares: Record<string, string>;
+  breakdown?: Record<string, { subtotal: string; tax: string; discount: string; tip: string }>;
 };
 type Item = { name: string; quantity: string; unit_price: string; line_total: string };
 type EditableItem = Item & { quantities: Record<string, string> };
@@ -14,29 +24,97 @@ type Request = { id: number; debtor_id: number; requester_id: number; amount: st
 type Payment = { id: number; from_user_id: number; to_user_id: number; amount: string; status: string };
 type Match = { warnings: string[]; candidate_request_ids: number[]; status: string };
 
-const control = "w-full rounded-lg border border-[#b7c4b8] bg-transparent px-3 py-2";
-const button = "rounded-lg bg-[#4a7856] px-4 py-2 text-white disabled:opacity-50";
-const panel = "space-y-4 rounded-xl border border-[#b7c4b8] p-4";
+const control = fieldClass;
+const button = actionClass;
+const panel = cardClass + " space-y-4";
+const documentLimit = 4_000_000;
+const statusLabel = { queued: "Queued for OCR", review: "Ready for review", failed: "OCR failed", applied: "Applied" };
 const blankItem: EditableItem = { name: "", quantity: "", unit_price: "", line_total: "", quantities: {} };
 const totals = ["subtotal", "tax", "discount", "tip", "total"];
 const json = (body: unknown, method = "POST") => ({ method, body: JSON.stringify(body) });
 
 function Field({ children, label }: { children: ReactNode; label: string }) {
-  return <label className="block space-y-1"><span className="text-sm font-medium">{label}</span>{children}</label>;
+  return <label className="block space-y-1"><span className="block text-sm font-semibold">{label}</span>{children}</label>;
+}
+
+const itemColumns = [
+  ["name", "Item name"], ["quantity", "Quantity"], ["unit_price", "Unit price"], ["line_total", "Line total"],
+] as const;
+const itemAction = "inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-[#dce7db] px-2.5 text-sm font-semibold hover:bg-[#eef4ef] focus-visible:outline-[#4a7856] dark:border-[#35483b] dark:hover:bg-[#29372e]";
+
+function ReceiptItems({items, patch, remove}: {
+  items: Item[];
+  patch?: (index: number, values: Partial<Item>) => void;
+  remove?: (index: number) => void;
+}) {
+  const table = useRef<HTMLTableElement>(null);
+  return <table ref={table} className="block w-full text-left text-sm xl:table xl:table-fixed">
+    <caption className="sr-only">Itemized receipt</caption>
+    <thead className="sr-only bg-[#eef4ef] xl:not-sr-only dark:bg-[#232b25]">
+      <tr>{itemColumns.map(([key, label]) => <th key={key} scope="col" className={key === "name" ? "w-[34%] p-2" : "p-2"}>{label}</th>)}
+        {patch && <th scope="col" className="w-24 p-2">Actions</th>}
+      </tr>
+    </thead>
+    <tbody className="block space-y-3 xl:table-row-group xl:space-y-0">
+      {items.map((item, index) => <tr key={index} className="grid grid-cols-2 gap-2 rounded-xl border border-[#dce7db] p-3 xl:table-row xl:border-x-0 dark:border-[#35483b]">
+        {itemColumns.map(([key, label]) => <td key={key} className={key === "name" ? "col-span-2 min-w-0 break-words xl:p-2" : "min-w-0 break-words tabular-nums xl:p-2"}>
+          <span className="mb-1 block text-xs font-semibold xl:hidden">{label}</span>
+          {patch ? <input aria-label={label + " for item " + (index + 1)} data-item-name={key === "name" ? index : undefined}
+            className={control + " !px-2"} inputMode={key === "name" ? "text" : "decimal"} value={item[key]}
+            onChange={event => patch(index, { [key]: event.target.value })} /> : item[key]}
+        </td>)}
+        {patch && <td className="col-span-2 xl:p-2">
+          <div className="flex flex-wrap gap-1">
+            <button type="button" className={itemAction} aria-label={"Edit item " + (index + 1)}
+              onClick={() => table.current?.querySelector<HTMLInputElement>('[data-item-name="' + index + '"]')?.focus()}>
+              <Pencil size={15} aria-hidden="true" /><span className="xl:sr-only">Edit</span>
+            </button>
+            <button type="button" className={itemAction + " text-[#a64c4c] dark:text-[#f0a5a5]"}
+              aria-label={"Remove item " + (index + 1)} onClick={() => remove?.(index)}>
+              <Trash2 size={15} aria-hidden="true" /><span className="xl:sr-only">Remove</span>
+            </button>
+          </div>
+        </td>}
+      </tr>)}
+    </tbody>
+  </table>;
+}
+
+function ImagePreview({ file, large = false }: { file: Blob; large?: boolean }) {
+  const image = useRef<HTMLImageElement>(null);
+  useEffect(() => {
+    const url = URL.createObjectURL(file);
+    if (image.current) image.current.src = url;
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+  return <img ref={image} alt={large ? "Original receipt" : "Selected document preview"} className={(large ? "max-h-96 w-full" : "h-24 w-24 shrink-0") + " rounded-xl border border-[#dce7db] object-contain dark:border-[#35483b]"} />;
 }
 
 export default function FinancialDocumentsPage() {
   const { request } = useApi();
   const groups = useGroups();
-  const [groupId, setGroupId] = useState("");
+  const navigate = useNavigate();
+  const [params, setParams] = useSearchParams();
+  const [groupId, setGroupId] = useState(() => params.get("group") ?? "");
   const [kind, setKind] = useState<"receipt" | "payment">("receipt");
   const [file, setFile] = useState<File>();
+  const [fileError, setFileError] = useState("");
+  const [dragging, setDragging] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [original, setOriginal] = useState<Blob>();
+  const [step, setStep] = useState(2);
+  const [history, setHistory] = useState<DocumentList>();
+  const [historyError, setHistoryError] = useState("");
+  const [historyRevision, setHistoryRevision] = useState(0);
+  const [uploaded, setUploaded] = useState<{ groupId: string; kind: typeof kind; record: Document }[]>([]);
+  const [pollRevision, setPollRevision] = useState(0);
+  const [pollPaused, setPollPaused] = useState(false);
   const [document, setDocument] = useState<Document>();
   const [fields, setFields] = useState<Record<string, string>>({});
   const [splitMode, setSplitMode] = useState("Items");
   const [shares, setShares] = useState<Record<string, string>>({});
   const [items, setItems] = useState<EditableItem[]>([]);
-  const [preview, setPreview] = useState<Record<string, string>>();
+  const [preview, setPreview] = useState<SplitPreview>();
   const [match, setMatch] = useState<Match>();
   const [requests, setRequests] = useState<Request[]>([]);
   const [payments, setPayments] = useState<Payment[]>([]);
@@ -52,9 +130,21 @@ export default function FinancialDocumentsPage() {
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const group = groups.groups.find((record) => String(record.id) === groupId);
+  const group = groups.isLoading || groups.error ? undefined : groups.groups.find((record) => String(record.id) === groupId);
   const base = "/groups/" + groupId;
   const docPath = base + "/documents/" + document?.id;
+  const historyPath = base + "/documents?kind=" + kind;
+
+  useEffect(() => {
+    if (!group) return;
+    const controller = new AbortController();
+    void request<DocumentList>(historyPath, { signal: controller.signal }).then(result => {
+      if (!controller.signal.aborted) { setHistory(result); setHistoryError(""); }
+    }).catch((err: unknown) => {
+      if (!controller.signal.aborted) setHistoryError(err instanceof Error ? err.message : "Unable to load uploads.");
+    });
+    return () => controller.abort();
+  }, [group, historyPath, historyRevision, request]);
 
   async function act(work: () => Promise<void>) {
     setBusy(true);
@@ -65,28 +155,84 @@ export default function FinancialDocumentsPage() {
     finally { setBusy(false); }
   }
 
-  function adopt(record: Document) {
+  const saveStatus = useCallback((record: Document) => {
+    setUploaded(previous => [
+      { groupId, kind, record },
+      ...previous.filter(entry => entry.record.id !== record.id || entry.groupId !== groupId),
+    ]);
+  }, [groupId, kind]);
+
+  const adopt = useCallback((record: Document) => {
     setDocument(record);
+    saveStatus(record);
+    setPollPaused(false);
     setFields(record.extraction?.fields ?? {});
+    setStep(2);
     setSplitMode("Items");
     setShares({});
     setItems(record.extraction?.items.map((item) => ({ ...item, quantities: {} })) ?? []);
     setPreview(undefined);
     setMatch(undefined);
+  }, [saveStatus]);
+
+  const openDocument = useCallback(async (id: string, signal?: AbortSignal) => {
+    const path = base + "/documents/" + encodeURIComponent(id);
+    const record = await request<Document>(path, { signal });
+    if (signal?.aborted) return;
+    adopt(record);
+    setOriginal(undefined);
+    try {
+      const blob = await request<Blob>(path + "/image", { signal, headers: { Accept: "image/png" } });
+      if (!signal?.aborted) setOriginal(blob);
+    } catch {
+      // Metadata and manual review remain available if the image cannot be retrieved.
+    }
+  }, [adopt, base, request]);
+
+  const linkedDocument = params.get("receipt");
+  useEffect(() => {
+    if (!group || !linkedDocument || params.get("group") !== groupId) return;
+    const controller = new AbortController();
+    void openDocument(linkedDocument, controller.signal).catch((err: unknown) => {
+      if (!controller.signal.aborted) setError(err instanceof Error ? err.message : "Unable to open receipt.");
+    });
+    return () => controller.abort();
+  }, [group, groupId, linkedDocument, openDocument, params]);
+
+  function chooseFile(candidate?: File) {
+    setFile(undefined);
+    setFileError("");
+    if (!candidate) return;
+    if (!["image/png", "image/jpeg"].includes(candidate.type)) {
+      setFileError("Choose a PNG or JPEG image.");
+    } else if (candidate.size === 0 || candidate.size > documentLimit) {
+      setFileError("Choose a nonempty image no larger than 4 MB.");
+    } else {
+      setFile(candidate);
+    }
   }
 
   useEffect(() => {
-    if (document?.status !== "queued") return;
+    if (!group || document?.status !== "queued") return;
     const controller = new AbortController();
-    const timer = window.setInterval(() => {
+    let timer: number;
+    const deadline = Date.now() + 30_000;
+    const stop = window.setTimeout(() => {
+      controller.abort();
+      setPollPaused(true);
+    }, 30_000);
+    function poll() {
       void request<Document>(docPath, { signal: controller.signal })
         .then((record) => {
+          if (controller.signal.aborted) return;
           if (record.status !== "queued") adopt(record);
+          else if (Date.now() < deadline) timer = window.setTimeout(poll, 1500);
         })
-        .catch((err) => { if (!controller.signal.aborted) setError(err.message); });
-    }, 1500);
-    return () => { window.clearInterval(timer); controller.abort(); };
-  }, [docPath, document?.status, request]);
+        .catch(() => { if (!controller.signal.aborted) setPollPaused(true); });
+    }
+    timer = window.setTimeout(poll, 1500);
+    return () => { window.clearTimeout(timer); window.clearTimeout(stop); controller.abort(); };
+  }, [adopt, docPath, document?.status, group, pollRevision, request]);
 
   function changeField(name: string, value: string) {
     setFields((previous) => ({ ...previous, [name]: value }));
@@ -122,6 +268,7 @@ export default function FinancialDocumentsPage() {
   function receiptPayload() {
     return {
       merchant: fields.merchant ?? "", date: fields.date || null,
+      description: fields.description?.trim() || null,
       currency: fields.currency || group?.currency, split_mode: splitMode,
       shares: Object.entries(shares).filter(([, value]) => value !== "").map(([user_id, value]) => ({ user_id: Number(user_id), value })),
       ...Object.fromEntries(totals.map((name) => [name, fields[name] || (["tax", "tip", "discount"].includes(name) ? "0" : "")])),
@@ -134,6 +281,28 @@ export default function FinancialDocumentsPage() {
   }
 
   const writable = Boolean(group && !group.archived_at);
+  const draft = JSON.stringify(receiptPayload());
+  const canPreview = Boolean(document && kind === "receipt" && step === 3 && items.length &&
+    (splitMode === "Items" ? items.every(item => Object.values(item.quantities).some(Boolean)) : Object.values(shares).some(Boolean)));
+  useEffect(() => {
+    if (!canPreview) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      void request<SplitPreview>(docPath + "/receipt-preview", {
+        method: "POST", body: draft, signal: controller.signal,
+      }).then(result => {
+        if (!controller.signal.aborted) setPreview(result);
+      }).catch(() => {
+        if (!controller.signal.aborted) setPreview(undefined);
+      });
+    }, 400);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [canPreview, docPath, draft, request]);
+  const visit = uploaded.filter(entry => entry.groupId === groupId && entry.kind === kind);
+  const visibleUploads = group ? [...visit, ...(history?.items ?? [])
+    .filter(record => !visit.some(entry => entry.record.id === record.id))
+    .map(record => ({ groupId, kind, record }))] : [];
+  const activeStep = !document ? 1 : document.status === "applied" ? 5 : document.status === "queued" ? 2 : step;
   const pendingRequests = requests.filter((record) => record.status === "pending" && record.debtor_id === groups.currentUserId);
   const field = (name: string, title = name, type = "text") => (
     <Field key={name} label={title}>
@@ -144,33 +313,63 @@ export default function FinancialDocumentsPage() {
   );
 
   return (
-    <main className="mx-auto max-w-4xl space-y-5 px-4 py-8">
-      <Link className="underline" to="/expenses">Back to expenses</Link>
-      <h1 className="text-2xl font-bold">Receipts and payment evidence</h1>
-      {groups.isLoading && <p role="status">Loading groups</p>}
-      {groups.error && <p role="alert">{groups.error}</p>}
-      {error && <p role="alert" className="text-red-700 dark:text-red-300">{error}</p>}
-      {notice && <p role="status">{notice}</p>}
+    <FinancialWorkspace title="Receipts and payment evidence" description="Turn a receipt into a shared expense, or submit a screenshot for the payment recipient to review." icon={<ReceiptText size={23} />}>
+      {kind === "receipt" && <ol aria-label="Receipt workflow" className={cardClass + " flex flex-wrap gap-x-6 gap-y-3"}>
+        {["Upload receipt", "Review extracted items", "Assign members", "Review expense", "Confirm"].map((label, index) =>
+          <li key={label} aria-current={activeStep === index + 1 ? "step" : undefined} className="flex items-center gap-2 text-sm font-semibold">
+            <span className={`grid size-7 place-items-center rounded-full ${activeStep === index + 1 ? "bg-[#406b4c] text-white" : "bg-[#e3efe5] text-[#325f3f] dark:bg-[#304236] dark:text-[#d4efda]"}`}>{index + 1}</span>{label}
+          </li>)}
+      </ol>}
+      {groups.isLoading && <WorkspaceSkeleton label="Loading groups" />}
+      {groups.error && <section className={panel}><p role="alert">{groups.error}</p><button type="button" className={button} onClick={groups.reload}>Retry</button></section>}
+      {!groups.isLoading && !groups.error && groups.groups.length === 0 && <section className={panel}>
+        <p>Join or create a group to upload a document.</p><Link className="font-semibold underline" to="/groups">View groups</Link>
+      </section>}
+      {error && <p role="alert" className={cardClass + " text-red-700 dark:text-red-300"}>{error}</p>}
+      {notice && <p role="status" className="rounded-xl bg-[#e3efe5] p-4 text-sm font-semibold text-[#325f3f] dark:bg-[#304236] dark:text-[#d4efda]">{notice}</p>}
+      {kind === "receipt" && group && document ? <section className={cardClass + " flex flex-wrap items-center justify-between gap-3"}>
+        <div><h2 className="font-bold">{group.name}</h2><p className={mutedClass}>Paid by {group.members.find(member => member.user_id === groups.currentUserId)?.full_name || "you"}</p></div>
+        <button type="button" className="text-sm font-semibold underline" disabled={busy} onClick={() => {
+          setParams({}); setDocument(undefined); setOriginal(undefined); chooseFile(); setError(""); setNotice("");
+        }}>Back to uploads</button>
+      </section> : <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)]">
+      <section className={panel}>
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-bold">Upload an image</h2>
+            <p className={"mt-1 " + mutedClass}>Add a receipt or payment screenshot to a group.</p>
+          </div>
+          <span className="shrink-0 rounded-lg bg-[#e3efe5] px-2.5 py-1 text-xs font-bold text-[#325f3f] dark:bg-[#304236] dark:text-[#d4efda]">4 MB max</span>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2">
       <Field label="Group">
         <select className={control} value={groupId} onChange={(e) => {
+          setParams({}); setHistory(undefined); setHistoryError(""); setOriginal(undefined);
+          if (groupId) chooseFile();
           setGroupId(e.target.value); setDocument(undefined); setRequests([]); setPayments([]);
           setRequestId(""); setPaymentId(""); setReportedAmount(""); setInstructions(undefined); setContact(""); setQr(undefined);
           setMock(undefined); setRecipientEvidence([]); setError(""); setNotice("");
-        }} disabled={busy}>
+        }} disabled={busy || groups.isLoading || Boolean(groups.error) || !groups.groups.length}>
           <option value="">Select a group</option>
           {groups.groups.map((record) => <option key={record.id} value={record.id}>{record.name}</option>)}
         </select>
       </Field>
-      {group && <section className={panel}>
-        <h2 className="font-semibold">Upload an image</h2>
         <Field label="Document type">
           <select className={control} value={kind} disabled={busy} onChange={(e) => {
-            setKind(e.target.value as "receipt" | "payment"); setDocument(undefined);
+            setParams({}); setHistory(undefined); setHistoryError(""); setOriginal(undefined);
+            setKind(e.target.value as "receipt" | "payment"); setDocument(undefined); chooseFile();
           }}>
             <option value="receipt">Receipt</option><option value="payment">Payment screenshot</option>
           </select>
         </Field>
-        {kind === "payment" && <>
+        </div>
+        {group && kind === "receipt" && <Field label="Paid by">
+          <select className={control} value={groups.currentUserId ?? ""} disabled>
+            {group.members.filter(member => member.user_id === groups.currentUserId).map(member =>
+              <option key={member.user_id} value={member.user_id}>{member.full_name || "You"}</option>)}
+          </select>
+        </Field>}
+        {group && kind === "payment" && <>
           <p>Send money outside LedgerSplit. Screenshot evidence requires recipient confirmation.</p>
           <button className={button} type="button" disabled={busy} onClick={() => void act(async () => {
             const [pending, reported, evidence] = await Promise.all([
@@ -223,33 +422,168 @@ export default function FinancialDocumentsPage() {
             </select>
           </Field>
         </>}
-        <Field label="PNG or JPEG image"><input type="file" accept="image/png,image/jpeg" onChange={(e) => setFile(e.target.files?.[0])} /></Field>
+        <div
+          className={`rounded-2xl border-2 border-dashed p-4 sm:p-6 ${dragging ? "border-[#4a7856] bg-[#e3efe5] dark:bg-[#304236]" : "border-[#a9bea9] bg-[#f7f9f6] dark:border-[#49604e] dark:bg-[#232b25]"}`}
+          onDragOver={event => { event.preventDefault(); if (!group?.archived_at && !busy) setDragging(true); }}
+          onDragLeave={() => setDragging(false)}
+          onDrop={event => {
+            event.preventDefault();
+            setDragging(false);
+            if (!group?.archived_at && !busy) {
+              if (event.dataTransfer.files.length > 1) {
+                setFile(undefined); setFileError("Choose one image at a time.");
+              } else chooseFile(event.dataTransfer.files[0]);
+            }
+          }}
+        >
+          <div className="flex flex-wrap items-center gap-4">
+            {file ? <ImagePreview file={file} /> : <span className="grid size-12 shrink-0 place-items-center rounded-xl bg-[#e3efe5] text-[#325f3f] dark:bg-[#304236] dark:text-[#a4d5af]"><FileUp size={22} aria-hidden="true" /></span>}
+            <div className="min-w-0 flex-1">
+              <p className="break-words font-semibold">{file?.name ?? "Drop an image here"}</p>
+              <p id="document-upload-hint" className={mutedClass}>PNG or JPEG, up to 4 MB.</p>
+              <label className="mt-2 inline-flex cursor-pointer rounded-lg border border-[#a9bea9] px-3 py-1.5 text-sm font-semibold focus-within:ring-2 focus-within:ring-[#4a7856]">
+                {file ? "Replace image" : "Browse files"}
+                <input className="sr-only" aria-label="PNG or JPEG image" aria-describedby="document-upload-hint" type="file" accept="image/png,image/jpeg" disabled={Boolean(group?.archived_at) || busy} onChange={event => { chooseFile(event.target.files?.[0]); event.target.value = ""; }} />
+              </label>
+              {file && <button type="button" disabled={busy} className="ml-3 text-sm font-semibold underline" onClick={() => chooseFile()}>Remove image</button>}
+            </div>
+          </div>
+          {fileError && <p role="alert" className="mt-3 text-sm text-red-700 dark:text-red-300">{fileError}</p>}
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#e2e8df] pt-4 dark:border-[#35483b]">
+        {!writable && <p className={mutedClass}>{group ? "This group is archived. Uploads are disabled." : "Select an active group to enable upload."}</p>}
         <button className={button} type="button" disabled={!file || !writable || busy} onClick={() => void act(async () => {
           if (!file) return;
           const query = new URLSearchParams();
           if (kind === "payment" && paymentId) query.set("payment_id", paymentId);
           if (kind === "payment" && requestId) query.set("request_id", requestId);
-          adopt(await request<Document>(base + "/documents/" + kind + "?" + query, {
-            method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file,
-          }));
-        })}>Upload for OCR</button>
-      </section>}
-      {document?.status === "queued" && <p role="status">Reading image...</p>}
-      {document?.status === "failed" && <div role="status">
+          setUploading(true);
+          try {
+            adopt(await request<Document>(base + "/documents/" + kind + "?" + query, {
+              method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file,
+            }));
+            setOriginal(file);
+            chooseFile();
+          } finally {
+            setUploading(false);
+          }
+        })}>{uploading ? "Uploading image…" : kind === "receipt" ? "Scan Receipt" : "Upload for OCR"}</button>
+        </div>
+        {uploading && <progress className="block w-full accent-[#4a7856]" aria-label="Uploading image" />}
+      </section>
+      <aside className={panel} aria-labelledby="document-workflow">
+        <h2 id="document-workflow" className="text-lg font-bold">From image to review</h2>
+        <ol className="divide-y divide-[#e2e8df] dark:divide-[#35483b]">
+          {[
+            { icon: FileUp, title: "Upload a clear image", detail: "Choose the group and document type. Keep the amount and date visible." },
+            { icon: FileScan, title: "Wait for OCR", detail: "LedgerSplit queues the image and shows its status while text is extracted." },
+            { icon: ClipboardCheck, title: "Check the extracted details", detail: "Correct receipt fields and review the split, or check payment evidence before submitting it." },
+          ].map(step => <li key={step.title} className="flex gap-3 py-3">
+            <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-[#e3efe5] text-[#325f3f] dark:bg-[#304236] dark:text-[#a4d5af]"><step.icon size={17} aria-hidden="true" /></span>
+            <div><p className="text-sm font-semibold">{step.title}</p><p className={"mt-0.5 " + mutedClass}>{step.detail}</p></div>
+          </li>)}
+        </ol>
+        <p className={"rounded-xl bg-[#eef4ef] p-3 dark:bg-[#232b25] " + mutedClass}>Payment screenshots require recipient confirmation before settlement.</p>
+      </aside>
+      </div>}
+      <section className={panel}>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div><h2 className="text-lg font-bold">Your uploads</h2><p className={mutedClass}>Receipts and payment evidence you uploaded to this group.</p></div>
+          {group && visibleUploads.length > 0 && <dl aria-label="Loaded upload status totals" className="flex flex-wrap gap-2 text-xs">
+            {Object.entries(statusLabel).map(([status, label]) => <div key={status} className="flex items-center gap-2 rounded-lg bg-[#eef4ef] px-2.5 py-1.5 dark:bg-[#232b25]">
+              <dt>{label}</dt><dd className="font-bold tabular-nums">{visibleUploads.filter(entry => entry.record.status === status).length}</dd>
+            </div>)}
+          </dl>}
+        </div>
+        {group && historyError && <p role="alert">{historyError} <button className="underline" type="button" onClick={() => setHistoryRevision(value => value + 1)}>Retry uploads</button></p>}
+        {group && !history && !historyError && <p role="status">Loading previous uploads…</p>}
+        {visibleUploads.length === 0 && (!group || history) &&
+          <p className={"rounded-xl border border-dashed border-[#dce7db] p-4 dark:border-[#35483b] " + mutedClass}>{group ? "No uploads of this type." : "Choose a group to see your uploads."}</p>}
+        {visibleUploads.length > 0 && <ul className="divide-y divide-[#e2e8df] rounded-xl border border-[#e2e8df] dark:divide-[#35483b] dark:border-[#35483b]">{visibleUploads.map(({ record }) =>
+          <li key={record.id} className="flex flex-wrap items-center justify-between gap-2 p-3">
+            <button type="button" className="break-all text-left text-sm font-semibold underline" disabled={busy} onClick={() => { if (document?.id !== record.id) void act(() => openDocument(record.id)); }}>
+              {record.extraction?.fields.merchant || (kind === "receipt" ? "Receipt " : "Payment evidence ") + record.id.slice(0, 8)}
+            </button>
+            <span className="rounded-full bg-[#e3efe5] px-3 py-1 text-xs font-semibold text-[#325f3f] dark:bg-[#304236] dark:text-[#d4efda]">{statusLabel[record.status]}</span>
+          </li>)}</ul>}
+        {history?.next_cursor && <button type="button" className={button} disabled={busy} onClick={() => void act(async () => {
+          const next = await request<DocumentList>(historyPath + "&after_id=" + history.next_cursor);
+          setHistory({ items: [...history.items, ...next.items], next_cursor: next.next_cursor });
+        })}>Load more uploads</button>}
+      </section>
+      {group && document?.status === "queued" && <div className={panel}>
+        <div className="grid gap-5 sm:grid-cols-2">
+          {original && <ImagePreview file={original} large />}
+          <div className="space-y-3"><h2 className="text-lg font-bold">Processing your {kind === "receipt" ? "receipt" : "image"}</h2>
+        <p role="status">{pollPaused ? "OCR is still queued. Check again when the worker is available." : "Reading image..."}</p>
+        {!pollPaused && <progress className="w-full accent-[#4a7856]" aria-label="Waiting for OCR" />}
+        {pollPaused && <button type="button" className={button} onClick={() => { setPollPaused(false); setPollRevision(value => value + 1); }}>Check OCR status</button>}
+        {kind === "receipt" && <button type="button" className="ml-3 underline" disabled={!writable || busy} onClick={() => void act(async () => {
+          adopt(await request<Document>(docPath + "/manual-review", { method: "POST" }));
+        })}>Enter manually</button>}
+          </div>
+        </div>
+      </div>}
+      {group && document?.status === "failed" && <div className={panel} role="status">
         OCR could not read the image. Enter the details manually or{" "}
         <button type="button" className="underline" disabled={busy} onClick={() => void act(async () => {
           adopt(await request<Document>(docPath + "/retry", { method: "POST" }));
         })}>retry OCR</button>.
       </div>}
-      {document && document.status !== "queued" && <section className={panel}>
+      {group && document && document.status !== "queued" && <section className={panel}>
         <h2 className="font-semibold">Review {kind === "receipt" ? "receipt" : "payment evidence"}</h2>
         <button className="underline" type="button" disabled={busy} onClick={() => downloadImage(docPath + "/image")}>Download uploaded image</button>
         {document.extraction?.warnings.map((warning) => <p key={warning}>{warning.replaceAll("_", " ")}</p>)}
-        {kind === "receipt" ? <>
-          <div className="grid gap-3 sm:grid-cols-2">
-            {field("merchant", "Merchant")}{field("date", "Purchase date", "date")}{field("currency", "Currency")}
-            {totals.map((name) => field(name, name.charAt(0).toUpperCase() + name.slice(1)))}
+        {kind === "receipt" && document.status !== "applied" && !document.extraction &&
+          <p className={mutedClass}>No extraction is available. Enter the receipt details manually.</p>}
+        {kind === "receipt" && document.status === "applied" ? <div className="space-y-4">
+          <div className="grid items-start gap-4 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+            {original && <div className={panel}><h3 className="font-bold">Original receipt</h3><ImagePreview file={original} large /></div>}
+            {document.reviewed && <section className={panel}>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div><h3 className="font-bold">{document.reviewed.description || document.reviewed.merchant}</h3>
+                  {document.reviewed.description && <p className={mutedClass}>{document.reviewed.merchant}</p>}
+                  {document.reviewed.date && <p className={mutedClass}>{document.reviewed.date}</p>}</div>
+                <p className="font-bold tabular-nums">{document.reviewed.total} {document.reviewed.currency}</p>
+              </div>
+              <ReceiptItems items={document.reviewed.items} />
+            </section>}
           </div>
+          {document.saved_shares && Object.keys(document.saved_shares).length > 0 &&
+            <section className={panel}><h3 className="font-bold">Saved member breakdown</h3>
+              <ul className="divide-y divide-[#dce7db] dark:divide-[#35483b]">
+                {Object.entries(document.saved_shares).map(([id, amount]) => <li key={id} className="flex justify-between gap-3 py-2">
+                  <span>{group.members.find(member => String(member.user_id) === id)?.full_name || "Member " + id}</span>
+                  <span className="font-semibold tabular-nums">{amount} {document.reviewed?.currency || group.currency}</span>
+                </li>)}
+              </ul>
+            </section>}
+          <Link to="/expenses" className={button}>View expenses</Link>
+        </div> : kind === "receipt" ? <>
+          {step === 2 && <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+            <section className={panel}><h3 className="font-bold">Original receipt</h3>{original ? <ImagePreview file={original} large /> : <p className={mutedClass}>Preview unavailable. Try downloading the uploaded image.</p>}</section>
+            <div className="min-w-0 space-y-4">
+              <div className="grid gap-3 sm:grid-cols-2">
+                {field("merchant", "Merchant")}{field("date", "Purchase date", "date")}{field("currency", "Currency")}
+                {field("description", "Expense description")}
+                {totals.map((name) => field(name, name.charAt(0).toUpperCase() + name.slice(1)))}
+              </div>
+              <section className={panel}>
+                <h3 className="text-lg font-bold">Itemized receipt</h3>
+                <ReceiptItems items={items} patch={patchItem} remove={index => {
+                  setItems(previous => previous.filter((_, position) => position !== index));
+                  setPreview(undefined);
+                }} />
+                <button type="button" className={itemAction} onClick={() => {
+                  setItems(previous => [...previous, blankItem]); setPreview(undefined);
+                }}><Plus size={16} aria-hidden="true" />Add item</button>
+              </section>
+              <button type="button" className={button} disabled={busy || !items.length} onClick={() => setStep(3)}>Continue to Assign Members</button>
+            </div>
+          </div>}
+          {step === 3 && <>
+          <h3 className="text-lg font-bold">Assign members</h3>
+          <p className={mutedClass}>Assign the full quantity of every item. Tax, tip and discount follow each member’s item shares. LedgerSplit distributes remaining cents deterministically.</p>
           <Field label="Split method">
             <select className={control} value={splitMode} onChange={(e) => {
               setSplitMode(e.target.value); setShares({}); setPreview(undefined);
@@ -264,39 +598,71 @@ export default function FinancialDocumentsPage() {
               setShares({ ...shares, [member.user_id]: e.target.value }); setPreview(undefined);
             }} />}
           </Field>)}
-          {items.map((item, index) => <fieldset className={panel} key={index}>
-            <legend>Item {index + 1}</legend>
-            <div className="grid gap-3 sm:grid-cols-2">
-              {(["name", "quantity", "unit_price", "line_total"] as const).map((name) => (
-                <Field key={name} label={name.replaceAll("_", " ")}>
-                  <input className={control} value={item[name]} onChange={(e) => patchItem(index, { [name]: e.target.value })} />
-                </Field>
-              ))}
-              {splitMode === "Items" && group?.members.map((member) => <Field key={member.user_id} label={"Quantity for " + (member.full_name || member.user_id)}>
+          </>}
+          {step === 3 && splitMode === "Items" && items.map((item, index) => <fieldset className="space-y-3 rounded-xl border border-[#dce7db] bg-[#f7f9f6] p-4 dark:border-[#35483b] dark:bg-[#232b25]" key={index}>
+            <legend className="px-2 font-semibold">{item.name || "Item " + (index + 1)}</legend>
+            <div className="space-y-3">
+              <div className="flex flex-wrap gap-3 text-sm">
+                {group.members.map(member => <button type="button" key={member.user_id} className={button} onClick={() => patchItem(index, { quantities: { [member.user_id]: item.quantity } })}>{member.full_name || "Member " + member.user_id}</button>)}
+                <button type="button" className="underline" onClick={() => {
+                  const members = group.members.map(member => member.user_id).sort((a, b) => a - b);
+                  const thousandths = /^\d+(?:\.\d{1,3})?$/.test(item.quantity) ? Math.round(Number(item.quantity) * 1000) : 0;
+                  if (!Number.isSafeInteger(thousandths) || !members.length || thousandths < members.length) {
+                    setError("Enter a quantity that can be divided among the group members."); return;
+                  }
+                  setError("");
+                  patchItem(index, { quantities: Object.fromEntries(members.map((id, position) => [
+                    id, String((Math.floor(thousandths / members.length) + Number(position < thousandths % members.length)) / 1000),
+                  ])) });
+                }}>Share with all members</button>
+                <button type="button" className="underline" onClick={() => patchItem(index, { quantities: {} })}>Clear assignments</button>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+              {group.members.map((member) => <Field key={member.user_id} label={"Quantity for " + (member.full_name || member.user_id)}>
                 <input className={control} inputMode="decimal" value={item.quantities[member.user_id] ?? ""} onChange={(e) => {
                   patchItem(index, { quantities: { ...item.quantities, [member.user_id]: e.target.value } });
                 }} />
               </Field>)}
+              </div>
             </div>
-            <button type="button" className="underline" onClick={() => {
-              setItems((previous) => previous.filter((_, i) => i !== index)); setPreview(undefined);
-            }}>Remove item</button>
           </fieldset>)}
-          <button type="button" className="underline" onClick={() => { setItems((previous) => [...previous, blankItem]); setPreview(undefined); }}>Add item</button>
+          {step === 4 && <div className="grid items-start gap-4 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+            {original && <section className={panel}><h3 className="font-bold">Original receipt</h3><ImagePreview file={original} large /></section>}
+            <section className={panel}>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div><h3 className="text-lg font-bold">Review expense</h3>
+                  <p>{fields.description || fields.merchant}</p>
+                  {fields.description && <p className={mutedClass}>Merchant {fields.merchant}</p>}
+                </div>
+                <p className="font-bold tabular-nums">{fields.total} {fields.currency || group.currency}</p>
+              </div>
+              <p className={mutedClass}>{group.name} ? Paid by {group.members.find(member => member.user_id === groups.currentUserId)?.full_name || "you"}{fields.date ? " ? " + fields.date : ""}</p>
+              <ReceiptItems items={items} />
+              <p className={mutedClass}>Tax {fields.tax || "0"} ? Tip {fields.tip || "0"} ? Discount {fields.discount || "0"}</p>
+            </section>
+          </div>}
           <div className="flex flex-wrap gap-2">
-            <button type="button" className={button} disabled={busy} onClick={() => void act(async () => {
-              const result = await request<{ shares: Record<string, string> }>(docPath + "/receipt-preview", json(receiptPayload()));
-              setPreview(result.shares);
-            })}>Preview shares</button>
-            <button type="button" className={button} disabled={!writable || busy || !preview || document.status === "applied"} onClick={() => void act(async () => {
+            {step > 2 && <button type="button" className="underline" disabled={busy} onClick={() => { setStep(step - 1); setPreview(undefined); }}>Back</button>}
+            {step === 3 && <button type="button" className={button} disabled={busy} onClick={() => void act(async () => {
+              const result = await request<SplitPreview>(docPath + "/receipt-preview", json(receiptPayload()));
+              setPreview(result);
+              setStep(4);
+            })}>Preview shares</button>}
+            {step === 4 && <button type="button" className={button} disabled={!writable || busy || !preview} onClick={() => void act(async () => {
               const result = await request<{ expense_id: number }>(docPath + "/apply-receipt", json(receiptPayload()));
-              setNotice("Expense " + result.expense_id + " created.");
-              setDocument({ ...document, status: "applied" });
-            })}>Create expense</button>
+              navigate("/expenses", { state: { receiptExpenseId: result.expense_id } });
+            })}>Confirm &amp; Create Expense</button>}
           </div>
-          {preview && <ul>{Object.entries(preview).map(([id, share]) => (
-            <li key={id}>{group?.members.find((member) => String(member.user_id) === id)?.full_name || id} / {share} {group?.currency}</li>
-          ))}</ul>}
+          {preview && <section className={panel}>
+            <h3 className="font-bold">Split summary</h3>
+            <ul className="space-y-2">{Object.entries(preview.shares).map(([id, share]) => {
+              const parts = preview.breakdown?.[id];
+              return <li key={id} className="rounded-xl bg-[#eef4ef] p-3 dark:bg-[#232b25]">
+                <p className="font-semibold">{group.members.find(member => String(member.user_id) === id)?.full_name || id} / {share} {group.currency}</p>
+                {parts && <p className={mutedClass}>Items {parts.subtotal} · Tax {parts.tax} · Tip {parts.tip} · Discount {parts.discount}</p>}
+              </li>;
+            })}</ul>
+          </section>}
         </> : <>
           <div className="grid gap-3 sm:grid-cols-2">
             {field("amount", "Amount")}{field("currency", "Currency")}
@@ -313,7 +679,7 @@ export default function FinancialDocumentsPage() {
                 request_id: requestId ? Number(requestId) : null,
               }));
               setMatch(result);
-              if (submit) { setDocument({ ...document, status: "applied" }); setNotice("Evidence submitted for recipient review."); }
+              if (submit) { setDocument({ ...document, status: "applied" }); saveStatus({ ...document, status: "applied" }); setNotice("Evidence submitted for recipient review."); }
             })}>{submit ? "Submit evidence" : "Check matching"}</button>)}</div>
           {match && <>
             {match.warnings.map((warning) => <p key={warning} role="alert">{warning.replaceAll("_", " ")}</p>)}
@@ -370,6 +736,6 @@ export default function FinancialDocumentsPage() {
           </div>
         </section>
       </>}
-    </main>
+    </FinancialWorkspace>
   );
 }

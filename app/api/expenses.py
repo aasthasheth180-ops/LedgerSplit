@@ -1,10 +1,12 @@
 
 from fastapi import APIRouter, Depends, Header, status
 from sqlalchemy.orm import Session
+from sqlalchemy import func, select
 
 from app.api.dependencies import get_current_user
 from app.db.database import get_db
 from app.models.user import User
+from app.models.financial_document import FinancialDocument
 from app.schemas.expense import ExpenseCreate, ExpenseResponse
 from app.services.expense_service import (
     create_expense,
@@ -73,6 +75,12 @@ def list_group_expenses(
         group_id=group_id,
         requester_id=current_user.id,
     )
+    receipt = FinancialDocument
+    receipts = dict(db.execute(select(receipt.expense_id, receipt.id).where(
+        receipt.group_id == group_id, receipt.uploader_id == current_user.id,
+        receipt.kind == "receipt", receipt.status == "applied",
+        receipt.expense_id.is_not(None), receipt.expires_at > func.statement_timestamp(),
+    )).all())
 
     return [
         ExpenseResponse(
@@ -87,6 +95,7 @@ def list_group_expenses(
             split_method=expense.split_method,
             created_at=expense.created_at,
             splits=splits,
+            receipt_document_id=str(receipts[expense.id]) if expense.id in receipts else None,
         )
         for expense, splits in results
     ]

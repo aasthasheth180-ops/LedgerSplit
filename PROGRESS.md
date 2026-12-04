@@ -372,3 +372,18 @@ Production-scale capacity, long-duration reliability,
 and live banking integrations are outside the verified scope.
 
 No additional implementation phases are planned.
+# Receipt-to-expense workflow verification
+
+- The existing PostgreSQL expense transaction, Tesseract worker, exact allocation, audit trail and payment recipient confirmation remain the core of the workflow. The UI now guides users through upload, extraction review, participant assignment, server-calculated review and explicit confirmation. The expense list reloads and links to the uploader's saved receipt while it remains available.
+- Receipt and evidence history uses a paginated uploader-scoped endpoint. The response contains status and expiry metadata. Reviewed receipt details and the protected image are fetched separately. Existing retention rules apply. The signed-in member remains the payer for receipt-created expenses.
+- No database migration is required. The upload cap defaults to 4,000,000 bytes. Queued and failed receipts can move to manual review without claiming OCR success.
+- Local verification passed for 132 frontend tests across 15 files, the TypeScript and Vite production build, and five focused backend tests. Eight tests were outside the selected backend invocation. Isolated database coverage and actual Tesseract integration still require a provisioned test runtime. The synthetic browser preview exercises the UI with mocked financial operations.
+- For cloud configuration and service verification, see [V2 cloud deployment](docs/V2_CLOUD_DEPLOYMENT.md). Cloud acceptance is pending.
+
+## Targeted receipt and navigation follow-up
+
+The synthetic preview routed unregistered paths to Receipts. The sidebar read the actual URL, so a click on Balances could show the receipts screen with Balances selected. The preview and authenticated application now share a route table. The original Balances & Settlements component and manual expense routes remain unchanged.
+
+Desktop receipt review uses an editable table, with item cards at smaller widths. Saved receipt detail reads committed member amounts from the linked expense. The authorization, group and document locks, receipt-keyed expense idempotency, and single commit are unchanged. Hosted coverage now checks saved shares and that resubmitting a receipt leaves the expense inventory unchanged.
+
+The complete frontend suite passed with 134 tests across 16 files, and the production build passed. Synthetic Chromium checks passed at 1440 px and 390 px for all seven sidebar routes, the responsive item editor, and reopening the saved receipt from Expenses. Five focused backend tests passed. The PostgreSQL-backed receipt flow and real Tesseract run remain pending hosted verification.

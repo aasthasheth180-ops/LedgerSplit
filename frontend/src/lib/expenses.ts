@@ -22,6 +22,7 @@ export interface ExpenseCreate {
 }
 
 export interface ExpenseResponse {
+  receipt_document_id?: string | null;
   id: number;
   group_id: number;
   paid_by: number;

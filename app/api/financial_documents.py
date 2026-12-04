@@ -5,14 +5,17 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from starlette.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
+from sqlalchemy import func, select
 
 from app.api.dependencies import get_current_user
 from app.db.database import get_db
 from app.models.user import User
+from app.models.financial_document import FinancialDocument
+from app.models.expense_split import ExpenseSplit
 from app.schemas.expense import ExpenseCreate, ExpenseSplitCreate
 from app.services.expense_service import create_expense
 from app.services.group_service import get_membership
-from app.services.receipt_allocation import ReceiptReview, allocate_receipt
+from app.services.receipt_allocation import ReceiptReview, receipt_allocations
 from app.services.document_service import MAX_BYTES, authorize_group, owned_document, save_document
 
 router = APIRouter(prefix="/groups/{group_id}/documents", tags=["Financial documents"])
@@ -28,6 +31,7 @@ def summary(document):
         "request_id": document.request_id,
         "expense_id": document.expense_id,
         "expires_at": document.expires_at,
+        "reviewed": document.reviewed if document.kind == "receipt" and document.status == "applied" else None,
     }
 
 
@@ -49,13 +53,42 @@ async def upload(
     return summary(document)
 
 
+@router.get("")
+def list_documents(
+    group_id: int, response: Response,
+    kind: Literal["receipt", "payment"] = "receipt",
+    after_id: UUID | None = None, limit: int = Query(20, ge=1, le=50),
+    db: Session = Depends(get_db), user: User = Depends(get_current_user),
+):
+    authorize_group(db, group_id, user.id)
+    response.headers["Cache-Control"] = "no-store"
+    document = FinancialDocument
+    query = select(document.id, document.kind, document.status, document.expense_id, document.expires_at).where(
+        document.group_id == group_id, document.uploader_id == user.id,
+        document.kind == kind, document.status != "expired",
+        document.expires_at > func.statement_timestamp(),
+    )
+    if after_id is not None:
+        query = query.where(document.id > after_id)
+    records = db.execute(query.order_by(document.id).limit(limit + 1)).mappings().all()
+    return {"items": [dict(record) for record in records[:limit]],
+            "next_cursor": records[limit - 1]["id"] if len(records) > limit else None}
+
+
 @router.get("/{document_id:uuid}")
 def read_document(
     group_id: int, document_id: UUID, response: Response,
     db: Session = Depends(get_db), user: User = Depends(get_current_user),
 ):
     response.headers["Cache-Control"] = "no-store"
-    return summary(owned_document(db, group_id, user.id, document_id))
+    document = owned_document(db, group_id, user.id, document_id)
+    result = summary(document)
+    if document.kind == "receipt" and document.status == "applied" and document.expense_id is not None:
+        splits = db.execute(select(ExpenseSplit.user_id, ExpenseSplit.amount_owed).where(
+            ExpenseSplit.expense_id == document.expense_id,
+        ).order_by(ExpenseSplit.user_id))
+        result["saved_shares"] = {user_id: str(amount) for user_id, amount in splits}
+    return result
 
 
 @router.get("/{document_id:uuid}/image")
@@ -84,12 +117,14 @@ def preview_receipt(
     if review.currency != group.currency:
         raise HTTPException(422, "Receipt currency differs from group currency")
     try:
-        shares = allocate_receipt(review)
+        shares, breakdown = receipt_allocations(review)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
     if any(get_membership(db, group_id, user_id) is None for user_id in shares):
         raise HTTPException(422, "Receipt participants must belong to the group")
-    return {"shares": {user_id: str(share) for user_id, share in shares.items()}}
+    return {"shares": {user_id: str(share) for user_id, share in shares.items()},
+            "breakdown": {user_id: {key: str(value) for key, value in parts.items()}
+                          for user_id, parts in breakdown.items()}}
 
 
 @router.post("/{document_id:uuid}/apply-receipt")
@@ -100,11 +135,13 @@ def apply_receipt(
     document = owned_document(db, group_id, user.id, document_id, write=True)
     preview = preview_receipt(group_id, document_id, review, db, user)
     reviewed = review.model_dump(mode="json")
+    if review.description is None:
+        reviewed.pop("description")
     if document.status == "applied" and document.reviewed != reviewed:
         raise HTTPException(409, "Applied receipt is immutable")
     expense, _ = create_expense(
         db, group_id, user.id, ExpenseCreate(
-            description=review.merchant, amount=review.total, expense_date=review.date,
+            description=review.description or review.merchant, amount=review.total, expense_date=review.date,
             split_method="Exact" if review.split_mode == "Items" else review.split_mode,
             splits=[
                 ExpenseSplitCreate(user_id=user_id, amount_owed=share)
@@ -117,6 +154,20 @@ def apply_receipt(
     document.status = "applied"
     db.commit()
     return {"expense_id": expense.id, **preview}
+
+
+@router.post("/{document_id:uuid}/manual-review")
+def start_manual_review(
+    group_id: int, document_id: UUID,
+    db: Session = Depends(get_db), user: User = Depends(get_current_user),
+):
+    document = owned_document(db, group_id, user.id, document_id, write=True)
+    if document.kind != "receipt" or document.status not in ("queued", "failed", "review"):
+        raise HTTPException(409, "Receipt cannot be moved to manual review")
+    if document.status != "review":
+        document.status = "review"
+        db.commit()
+    return summary(document)
 
 
 @router.post("/{document_id:uuid}/retry")

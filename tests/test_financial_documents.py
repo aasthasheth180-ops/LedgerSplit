@@ -89,6 +89,47 @@ def test_image_limits_and_ambiguous_fields():
     assert {"ambiguous_amount", "ambiguous_date"}.issubset(result["warnings"])
 
 
+def test_quantity_price_columns_extract_only_explicit_values():
+    result = extract_document("receipt", [
+        RecognizedLine("SYNTHETIC MARKET", 99),
+        RecognizedLine("2 Bread 3.00 6.00", 89),
+        RecognizedLine("Tea 2.00", 90),
+        RecognizedLine("TOTAL USD 8.00", 98),
+    ])
+    assert result["items"][0] == {
+        "name": "Bread", "quantity": "2", "unit_price": "3.00",
+        "line_total": "6.00", "confidence": 89,
+    }
+    assert result["items"][1]["quantity"] == ""
+    assert "tax" not in result["fields"]
+
+
+def test_upload_history_paginates_private_active_documents(client, historical_group, as_user):
+    group = historical_group
+    base = f"/groups/{group['group_id']}/documents"
+    as_user(group["alice_id"])
+    ids = []
+    for label in ("SYNTHETIC ONE", "SYNTHETIC TWO"):
+        response = client.post(base + "/receipt", content=synthetic_image([label]))
+        assert response.status_code == 201
+        ids.append(response.json()["id"])
+    first = client.get(base, params={"limit": 1})
+    assert first.status_code == 200
+    assert first.headers["cache-control"] == "no-store"
+    first_page = first.json()
+    second = client.get(base, params={"limit": 1, "after_id": first_page["next_cursor"]}).json()
+    assert [first_page["items"][0]["id"], second["items"][0]["id"]] == sorted(ids)
+    assert "extraction" not in first_page["items"][0]
+    assert second["next_cursor"] is None
+    manual = client.post(f"{base}/{ids[0]}/manual-review")
+    assert manual.status_code == 200
+    assert manual.json()["status"] == "review"
+    assert manual.json()["extraction"] is None
+    as_user(group["bob_id"])
+    assert client.get(base).json() == {"items": [], "next_cursor": None}
+    assert client.post(f"{base}/{ids[0]}/manual-review").status_code == 404
+
+
 def test_receipt_upload_ocr_review_and_atomic_expense(client, db_session, historical_group, as_user):
     data = historical_group
     group_id = data["group_id"]
@@ -125,8 +166,16 @@ def test_receipt_upload_ocr_review_and_atomic_expense(client, db_session, histor
     assert list(preview.json()["shares"].values()) == ["3", "7.01"]
     applied = client.post(doc + "/apply-receipt", json=review)
     assert applied.status_code == 200
+    detail = client.get(doc).json()
+    assert detail["reviewed"]["items"] == review["items"]
+    assert detail["saved_shares"] == applied.json()["shares"]
+    expense_list = client.get(f"/groups/{group_id}/expenses").json()
+    receipt_expense = next(item for item in expense_list if item["id"] == applied.json()["expense_id"])
+    assert receipt_expense["receipt_document_id"] == detail["id"]
     assert client.post(doc + "/apply-receipt", json=review).json() == applied.json()
     assert client.post(doc + "/apply-receipt", json={**review, "merchant": "Changed"}).status_code == 409
+    expenses_after_retry = client.get(f"/groups/{group_id}/expenses").json()
+    assert {item["id"] for item in expenses_after_retry} == {item["id"] for item in expense_list}
     balances, issues = inspect_ledger(db_session, group_id)
     assert issues == {}
     assert Decimal(balances[str(data["alice_id"])]) == Decimal("57.01")

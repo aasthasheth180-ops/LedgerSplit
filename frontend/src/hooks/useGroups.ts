@@ -21,6 +21,13 @@ export function useGroups() {
   useEffect(() => {
     const controller = new AbortController();
     const signal = controller.signal;
+    const timer = window.setTimeout(() => {
+      controller.abort();
+      setGroups([]);
+      setCurrentUserId(null);
+      setError("Groups took too long to load. Please retry.");
+      setIsLoading(false);
+    }, 20_000);
 
     async function loadGroups() {
       setIsLoading(true);
@@ -57,6 +64,7 @@ export function useGroups() {
           );
         }
       } finally {
+        window.clearTimeout(timer);
         if (!signal.aborted) {
           setIsLoading(false);
         }
@@ -65,7 +73,10 @@ export function useGroups() {
 
     void loadGroups();
 
-    return () => controller.abort();
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, [request, revision]);
 
   function reload() {

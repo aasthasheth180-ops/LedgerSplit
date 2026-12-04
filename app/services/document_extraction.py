@@ -60,6 +60,11 @@ def extract_document(kind: str, lines: list[RecognizedLine]) -> dict:
                 break
         else:
             item = re.fullmatch(rf"(\d+(?:\.\d{{1,3}})?)\s*[xX]\s+(.+?)\s+@\s*{AMOUNT}\s+{AMOUNT}", text)
+            if item is None:
+                item = re.fullmatch(
+                    r"(\d+(?:\.\d{1,3})?)\s+([A-Za-z][\w .&'-]{0,100}?)\s+"
+                    r"(\d{1,10}\.\d{2})\s+(\d{1,10}\.\d{2})", text,
+                )
             if item:
                 items.append({
                     "quantity": item[1], "name": item[2][:120],

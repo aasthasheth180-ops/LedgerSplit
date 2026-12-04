@@ -72,7 +72,8 @@ test("review a receipt and settle screenshot evidence across desktop and mobile"
     const groupApi = api + "/groups/" + group;
     const selectGroup = async (page: Page) => {
       if (!page.url().endsWith("/financial-documents")) {
-        await page.getByRole("button", { name: "Open navigation" }).click();
+        const navigate = page.getByRole("button", { name: "Open navigation" });
+        if (await navigate.isVisible()) await navigate.click();
         await page.getByRole("link", { name: /Receipts and evidence/ }).click();
         await expect(page).toHaveURL(/\/financial-documents$/);
       }
@@ -97,7 +98,7 @@ test("review a receipt and settle screenshot evidence across desktop and mobile"
       name: "synthetic-receipt.png", mimeType: "image/png",
       buffer: image(["SYNTHETIC MARKET", "10 x BREAD @ 1.00 10.00", "SUBTOTAL USD 10.00", "TOTAL USD 10.01"]),
     });
-    await alice.getByRole("button", { name: "Upload for OCR" }).click();
+    await alice.getByRole("button", { name: "Scan Receipt" }).click();
     await expect(alice.getByText("Reading image...", { exact: true })).toBeVisible();
     await expect(alice.getByRole("heading", { name: "Review receipt" })).toBeVisible();
     await expect(alice.getByLabel(/^Total/)).toHaveValue("10.01");
@@ -113,12 +114,14 @@ test("review a receipt and settle screenshot evidence across desktop and mobile"
     await alice.getByLabel("quantity", { exact: true }).fill("10");
     await alice.getByLabel("unit price").fill("1");
     await alice.getByLabel("line total").fill("10");
+    await alice.getByRole("button", { name: "Continue to Assign Members" }).click();
     await alice.getByLabel("Quantity for Alice Browser").fill("3");
     await alice.getByLabel("Quantity for Bob Browser").fill("7");
     await alice.getByRole("button", { name: "Preview shares" }).click();
     await expect(alice.getByText("Bob Browser / 7.01 USD")).toBeVisible();
-    await alice.getByRole("button", { name: "Create expense" }).click();
+    await alice.getByRole("button", { name: "Confirm & Create Expense" }).click();
     await expect(alice.getByText(/Expense \d+ created/)).toBeVisible();
+    await expect(alice.getByText("Corrected browser receipt", { exact: true })).toBeVisible();
     expect(await balances()).toEqual(["7.01", "-7.01"]);
 
     const bobUser = await request.get(api + "/users/me", { headers: bobAuth });

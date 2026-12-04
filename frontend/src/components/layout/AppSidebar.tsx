@@ -2,32 +2,35 @@
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
 import { useState } from "react";
+import { FileScan, History, LogOut, ReceiptText, Send, Settings, Users, Wallet, X } from "lucide-react";
 type AppSidebarProps = {
   open: boolean;
   onClose: () => void;
+  desktopExpanded?: boolean;
 };
 
 const navigation = [
-  { icon: "history", label: "Financial history", path: "/financial-history" },
-  { icon: "document_scanner", label: "Receipts and evidence", path: "/financial-documents" },
-  { icon: "receipt_long", label: "Expenses", path: "/expenses" },
+  { icon: History, label: "Financial history", path: "/financial-history" },
+  { icon: FileScan, label: "Receipts and evidence", path: "/financial-documents" },
+  { icon: ReceiptText, label: "Expenses", path: "/expenses" },
   {
-    icon: "account_balance_wallet",
+    icon: Wallet,
     label: "Balances & Settlements",
     path: "/balances",
   },
   {
-    icon: "outbox",
+    icon: Send,
     label: "Payment Requests",
     path: "/payment-requests",
   },
-  { icon: "group", label: "Groups", path: "/groups" },
-  { icon: "settings", label: "Settings", path: "/settings" },
+  { icon: Users, label: "Groups", path: "/groups" },
+  { icon: Settings, label: "Settings", path: "/settings" },
 ];
 
 export default function AppSidebar({
   open,
   onClose,
+  desktopExpanded = false,
 }: AppSidebarProps) {
   const location = useLocation();
   const navigate = useNavigate();
@@ -54,26 +57,20 @@ export default function AppSidebar({
 
   return (
     <>
-      <link
-        rel="stylesheet"
-        href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined"
-      />
 
       <aside
         id="app-sidebar"
         aria-label="Main navigation"
         className={`fixed inset-y-0 left-0 z-50 w-64 p-3 transition-transform duration-300 ease-in-out ${
-          open ? "translate-x-0" : "-translate-x-full"
-        }`}
+          open ? "translate-x-0" : "invisible -translate-x-full"
+        } ${desktopExpanded ? "lg:visible lg:sticky lg:h-dvh lg:translate-x-0" : ""}`}
       >
-        <div className="flex h-full flex-col overflow-hidden rounded-2xl border border-[#e2e9df] bg-[#fcfcf9]/95 shadow-[0_8px_30px_rgba(43,70,48,0.08)] backdrop-blur-xl transition-colors duration-300 dark:border-[#35483b] dark:bg-[#1b201d]/98 dark:shadow-[0_12px_40px_rgba(0,0,0,0.35)]">
+        <div className="flex h-full flex-col overflow-y-auto rounded-2xl border border-[#e2e9df] bg-[#fcfcf9]/95 shadow-[0_8px_30px_rgba(43,70,48,0.08)] backdrop-blur-xl transition-colors duration-300 dark:border-[#35483b] dark:bg-[#1b201d]/98 dark:shadow-[0_12px_40px_rgba(0,0,0,0.35)]">
 
           {/* LedgerSplit logo */}
           <div className="flex items-center gap-3 border-b border-[#e8ede6] px-4 py-5 dark:border-[#35483b]">
             <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-[#4a7856] text-white dark:bg-[#548866]">
-              <span className="material-symbols-outlined">
-                account_balance_wallet
-              </span>
+              <Wallet size={20} aria-hidden="true" />
             </span>
 
             <div className="min-w-0 flex-1">
@@ -89,11 +86,9 @@ export default function AppSidebar({
               type="button"
               aria-label="Close navigation"
               onClick={onClose}
-              className="rounded-lg p-1 text-[#718273] transition-colors hover:bg-[#f0f5ef] dark:text-[#b9cbbd] dark:hover:bg-[#29372e]"
+              className={`rounded-lg p-1 text-[#718273] transition-colors hover:bg-[#f0f5ef] dark:text-[#b9cbbd] dark:hover:bg-[#29372e] ${desktopExpanded ? "lg:hidden" : ""}`}
             >
-              <span className="material-symbols-outlined">
-                close
-              </span>
+              <X size={20} aria-hidden="true" />
             </button>
           </div>
 
@@ -121,9 +116,7 @@ export default function AppSidebar({
                         : "text-[#718273] hover:bg-[#f0f5ef] hover:text-[#365940] dark:text-[#b9cbbd] dark:hover:bg-[#29372e] dark:hover:text-[#f3f5f2]"
                     }`}
                   >
-                    <span className="material-symbols-outlined text-xl">
-                      {item.icon}
-                    </span>
+                    <item.icon className="shrink-0" size={18} aria-hidden="true" />
 
                     <span className="flex-1">{item.label}</span>
 
@@ -146,9 +139,7 @@ export default function AppSidebar({
               disabled={isLoggingOut}
               className="flex w-full items-center gap-3 rounded-xl border border-[#e2e9df] bg-white px-4 py-3 text-left text-sm font-semibold text-[#a64c4c] transition-all duration-200 hover:bg-[#fff1f1] disabled:cursor-not-allowed disabled:opacity-50 dark:border-[#35483b] dark:bg-[#232b25] dark:text-[#f0a5a5] dark:hover:bg-[#422b2b]"
             >
-              <span className="material-symbols-outlined text-xl">
-                logout
-              </span>
+              <LogOut size={18} aria-hidden="true" />
 
               <span>
                 {isLoggingOut ? "Logging Out..." : "Log Out"}
@@ -172,7 +163,7 @@ export default function AppSidebar({
           type="button"
           aria-label="Close navigation overlay"
           onClick={onClose}
-          className="fixed inset-0 z-40 bg-black/30 backdrop-blur-[2px] dark:bg-black/60"
+          className={`fixed inset-0 z-40 bg-black/30 backdrop-blur-[2px] dark:bg-black/60 ${desktopExpanded ? "lg:hidden" : ""}`}
         />
       )}
     </>

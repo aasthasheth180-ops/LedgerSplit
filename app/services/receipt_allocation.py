@@ -30,6 +30,7 @@ class ReceiptShare(BaseModel):
 
 class ReceiptReview(BaseModel):
     merchant: str = Field(min_length=1, max_length=120)
+    description: str | None = Field(default=None, min_length=1, max_length=255)
     date: CalendarDate | None = None
     currency: str = Field(pattern=r"^[A-Z]{3}$")
     subtotal: Money
@@ -55,6 +56,10 @@ def distribute(amount: int, weights: dict[int, int]) -> dict[int, int]:
 
 
 def allocate_receipt(review: ReceiptReview) -> dict[int, Decimal]:
+    return receipt_allocations(review)[0]
+
+
+def receipt_allocations(review: ReceiptReview) -> tuple[dict[int, Decimal], dict[int, dict[str, Decimal]]]:
     scale = 1 if review.currency == "JPY" else 100
 
     def minor(value):
@@ -98,9 +103,16 @@ def allocate_receipt(review: ReceiptReview) -> dict[int, Decimal]:
             amounts = {row.user_id: minor(row.value) for row in review.shares}
             if sum(amounts.values()) != total:
                 raise ValueError("Exact shares must equal the receipt total")
-        return {user: Decimal(amount) / scale for user, amount in sorted(amounts.items())}
+        return {user: Decimal(amount) / scale for user, amount in sorted(amounts.items())}, {}
     taxes, discounts, tips = (distribute(amount, base) for amount in (tax, discount, tip))
-    return {
+    shares = {
         user: Decimal(base[user] + taxes[user] - discounts[user] + tips[user]) / scale
         for user in sorted(base)
     }
+    breakdown = {user: {
+        "subtotal": Decimal(base[user]) / scale,
+        "tax": Decimal(taxes[user]) / scale,
+        "discount": Decimal(discounts[user]) / scale,
+        "tip": Decimal(tips[user]) / scale,
+    } for user in shares}
+    return shares, breakdown
