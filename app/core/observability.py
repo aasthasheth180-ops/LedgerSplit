@@ -22,6 +22,7 @@ from app.db.database import (
 )
 from app.core.database_metrics import DatabasePoolCollector
 from app.core.prometheus_metrics import PrometheusMetrics
+from app.core.redis_client import get_redis_client
 
 
 logger = logging.getLogger("uvicorn.error")
@@ -194,6 +195,11 @@ def install_observability(app):
         try:
             with SessionLocal() as db:
                 db.execute(text("SELECT 1"))
+
+            if os.getenv("LEDGERSPLIT_REQUIRE_REDIS_READY") == "true":
+                redis = get_redis_client()
+                if redis is None or not redis.ping():
+                    return JSONResponse(status_code=503, content={"status": "unavailable"})
 
             return {"status": "ready"}
 

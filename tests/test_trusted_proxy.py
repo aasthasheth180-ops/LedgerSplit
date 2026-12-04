@@ -1,7 +1,10 @@
+from unittest.mock import MagicMock
+
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 import pytest
 
+from app.core import observability
 from app.core.client_identity import get_client_ip
 from app.core.trusted_proxy import TrustedProxyMiddleware
 
@@ -58,3 +61,28 @@ def test_proxy_rejects_wrong_and_duplicate_credentials(proxy_client):
             *(("X-Ledgersplit-Proxy-Token", token) for token in tokens),
             ("X-Ledgersplit-Client-IP", "192.0.2.1"),
         ]).status_code == 403
+
+
+def test_public_backend_disables_direct_metrics():
+    app = FastAPI()
+    app.add_api_route("/metrics/prometheus", lambda: {"scrape": True})
+    app.add_middleware(TrustedProxyMiddleware, token="a" * 64, allow_direct_metrics=False)
+    assert TestClient(app).get("/metrics/prometheus").status_code == 403
+
+
+@pytest.mark.parametrize("ready", [True, False])
+def test_cloud_readiness_checks_redis_with_ping_only(monkeypatch, ready):
+    monkeypatch.setenv("LEDGERSPLIT_REQUIRE_REDIS_READY", "true")
+    session = MagicMock()
+    redis = MagicMock()
+    redis.ping.return_value = ready
+    monkeypatch.setattr(observability, "SessionLocal", session)
+    monkeypatch.setattr(observability, "get_redis_client", lambda: redis)
+    app = FastAPI()
+    observability.install_observability(app)
+
+    response = TestClient(app).get("/health/ready")
+
+    assert response.status_code == (200 if ready else 503)
+    redis.ping.assert_called_once_with()
+    assert len(redis.mock_calls) == 1

@@ -94,4 +94,8 @@ def health_check():
 
 install_tracing(app)
 if os.environ.get("LEDGERSPLIT_REQUIRE_PROXY") == "true":
-    app.add_middleware(TrustedProxyMiddleware, token=os.environ["LEDGERSPLIT_PROXY_TOKEN"])
+    app.add_middleware(
+        TrustedProxyMiddleware,
+        token=os.environ["LEDGERSPLIT_PROXY_TOKEN"],
+        allow_direct_metrics=os.getenv("LEDGERSPLIT_ALLOW_DIRECT_METRICS", "true") == "true",
+    )
