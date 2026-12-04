@@ -107,13 +107,14 @@ test("review a receipt and settle screenshot evidence across desktop and mobile"
     await alice.getByLabel(/^Tax/).fill("0.31");
     await alice.getByLabel(/^Discount/).fill("0.50");
     await alice.getByLabel(/^Tip/).fill("0.20");
-    if (await alice.getByRole("button", { name: "Remove item" }).count() === 0) {
+    if (await alice.getByRole("button", { name: /^Remove item \d+$/ }).count() === 0) {
       await alice.getByRole("button", { name: "Add item" }).click();
     }
-    await alice.getByLabel("name", { exact: true }).fill("Bread");
-    await alice.getByLabel("quantity", { exact: true }).fill("10");
-    await alice.getByLabel("unit price").fill("1");
-    await alice.getByLabel("line total").fill("10");
+
+    await alice.getByLabel("Item name for item 1", { exact: true }).fill("Bread");
+    await alice.getByLabel("Quantity for item 1", { exact: true }).fill("10");
+    await alice.getByLabel("Unit price for item 1", { exact: true }).fill("1");
+    await alice.getByLabel("Line total for item 1", { exact: true }).fill("10");
     await alice.getByRole("button", { name: "Continue to Assign Members" }).click();
     await alice.getByLabel("Quantity for Alice Browser").fill("3");
     await alice.getByLabel("Quantity for Bob Browser").fill("7");
