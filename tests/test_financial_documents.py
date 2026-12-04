@@ -168,7 +168,14 @@ def test_receipt_upload_ocr_review_and_atomic_expense(client, db_session, histor
     assert applied.status_code == 200
     detail = client.get(doc).json()
     assert detail["reviewed"]["items"] == review["items"]
-    assert detail["saved_shares"] == applied.json()["shares"]
+    assert {
+                user_id: Decimal(amount)
+                for user_id, amount in detail["saved_shares"].items()
+    } == {
+                user_id: Decimal(amount)
+                for user_id, amount in applied.json()["shares"].items()
+    }
+
     expense_list = client.get(f"/groups/{group_id}/expenses").json()
     receipt_expense = next(item for item in expense_list if item["id"] == applied.json()["expense_id"])
     assert receipt_expense["receipt_document_id"] == detail["id"]
