@@ -35,6 +35,9 @@ Apply these settings only to the V2 Render service.
 | `DOCUMENT_MAX_BYTES` | `4000000`, applied to both uploads and normalized stored images |
 | `GOOGLE_CLIENT_ID` | Same public client ID as Vercel when enabling Google sign-in |
 | `PASSWORD_RESET_URL_BASE` | The exact approved V2 frontend origin plus `/reset-password` |
+| `EMAIL_PROVIDER` | Set to `brevo` to send password recovery mail over HTTPS. The default is `smtp`. |
+| `BREVO_API_KEY` | Server-side Brevo API key. Enter it directly in the V2 backend environment as a secret. |
+| `EMAIL_FROM_ADDRESS` | A verified Brevo sender, such as `no-reply@example.com` in a configuration example. |
 
 Keep Render's injected `PORT`. The V2 start command should run Uvicorn with `--host 0.0.0.0 --port "$PORT" --no-proxy-headers --no-access-log`. Retain the existing approved V2 migration procedure. If the Render service inherits the Dockerfile entrypoint, override it for this service so Uvicorn's proxy-header processing is disabled. Leave existing V1 service configuration unchanged.
 
@@ -49,4 +52,8 @@ Keep Render's injected `PORT`. The V2 start command should run Uvicorn with `--h
 
 - Vercel Hobby is for non-commercial personal use. The default Function request and response body limit is 4.5 MB. The 4 MB application limit leaves room for multipart overhead on typical uploads. Existing images larger than the platform limit cannot be proxied by this route. The 20 MiB inbound beta requires a separate platform opt-in and does not remove the response limit. [Vercel Hobby](https://vercel.com/docs/plans/hobby) · [Function limits](https://vercel.com/docs/functions/limitations)
 - Render Free can sleep after 15 idle minutes. A cold start can outlast the proxy's 55-second upstream deadline. Allow Render to become ready before retrying a write, and keep its existing idempotency key where supported. Render Free Key Value is nonpersistent. Rate-limit counters can reset on restart; ledger and session authority remain in PostgreSQL. [Render Free limits](https://render.com/docs/free)
-- The existing OCR and other asynchronous workers require separate runtime verification. Render Free does not provide a free Background Worker instance. A successful upload alone does not prove OCR is running. Outbound SMTP ports 25, 465 and 587 are blocked on Render Free, so configuring the reset link does not establish working recovery email. [Render Free limits](https://render.com/docs/free)
+- The existing OCR and other asynchronous workers require separate runtime verification. Render Free does not provide a free Background Worker instance. A successful upload alone does not prove OCR is running. Render Free blocks outbound SMTP ports 25, 465 and 587. The Brevo option uses HTTPS and still requires a verified sender and a delivery check. [Render Free limits](https://render.com/docs/free)
+
+## Password recovery email
+
+Keep `EMAIL_PROVIDER=smtp` for local Mailpit. For V2 cloud recovery, verify the sender in Brevo, configure the three backend variables above, and enable **Per-contact pixel tracking consent** in Brevo. Keep tracking for unknown consent off. LedgerSplit sends `contactPixelTrackingConsent: false` and requests `removeTrackingPixel: true`. Brevo documents full pixel removal as Enterprise-only, and that flag does not control click tracking. Per-contact controls depend on account settings. Before enabling recovery for users, verify on an approved synthetic account that the delivered link goes directly to the V2 reset page with its fragment intact and that the account applies the intended tracking settings. [Brevo send API](https://developers.brevo.com/docs/send-a-transactional-email) · [Per-contact tracking](https://help.brevo.com/hc/en-us/articles/37113920427922-About-email-tracking-pixels-and-the-CNIL-recommendation-in-Brevo) · [Pixel removal](https://developers.brevo.com/changelog?rl_entry=b0194b76e6fd)

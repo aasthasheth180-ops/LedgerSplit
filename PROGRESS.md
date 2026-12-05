@@ -413,3 +413,9 @@ The complete frontend suite passed with 139 tests across 16 files. TypeScript an
 The synthetic API now calculates shares from the submitted draft and reuses the applied shares on the saved receipt and expense. Receipt-wide split modes show a pending state until the current server preview returns. Preview results are keyed by document, split method, draft and membership. Late automatic and explicit responses cannot replace the current preview.
 
 Chromium verified a USD 70/30 split through preview, confirmation and saved receipt, and reached the last item and member at mobile width, including the eight-member, 24-item fixture. The complete frontend suite passed with 142 tests across 16 files on the isolated rerun. TypeScript and the production-compatible build passed. Synthetic preview results are stored in memory. The live backend browser workflow was outside this verification.
+
+## Brevo password recovery delivery
+
+SMTP remains the default and local Mailpit remains available. Brevo is an opt-in HTTPS transport using a verified sender and a server-side API key. It requests tracking opt-out, ignores redirects and reports only a generic delivery failure. Password recovery routes, tokens, rate limits and session revocation are unchanged.
+
+The email, configuration and rate-limit configuration suites passed all 180 tests using synthetic settings. Delivery tests mocked HTTP and SMTP. Database-backed recovery tests and live Brevo delivery were outside this verification. The V2 runbook documents account-side tracking setup and the remaining delivery check.

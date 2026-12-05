@@ -218,6 +218,10 @@ class Settings:
             setattr(self, name, value)
 
         # Local/configurable password recovery email delivery
+        self.EMAIL_PROVIDER = os.getenv("EMAIL_PROVIDER", "smtp").strip().lower()
+        if self.EMAIL_PROVIDER not in {"smtp", "brevo"}:
+            raise ValueError("EMAIL_PROVIDER must be smtp or brevo")
+        self.BREVO_API_KEY = os.getenv("BREVO_API_KEY", "").strip()
         self.SMTP_HOST = os.getenv("SMTP_HOST", "").strip()
         self.SMTP_PORT = int(os.getenv("SMTP_PORT", "1025"))
         self.SMTP_USERNAME = os.getenv("SMTP_USERNAME", "").strip()
@@ -230,7 +234,7 @@ class Settings:
         ).strip().lower() == "true"
         self.EMAIL_FROM_ADDRESS = os.getenv(
             "EMAIL_FROM_ADDRESS",
-            "no-reply@ledgersplit.local",
+            "" if self.EMAIL_PROVIDER == "brevo" else "no-reply@ledgersplit.local",
         ).strip()
         self.PASSWORD_RESET_URL_BASE = os.getenv(
             "PASSWORD_RESET_URL_BASE",

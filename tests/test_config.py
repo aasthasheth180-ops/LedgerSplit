@@ -3,6 +3,28 @@ import pytest
 from app.core.config import Settings
 
 
+def test_email_configuration_defaults_to_smtp_and_supports_brevo(monkeypatch):
+    for name in ("EMAIL_PROVIDER", "BREVO_API_KEY", "EMAIL_FROM_ADDRESS"):
+        monkeypatch.delenv(name, raising=False)
+    local = Settings()
+    assert local.EMAIL_PROVIDER == "smtp"
+    assert local.BREVO_API_KEY == ""
+    assert local.EMAIL_FROM_ADDRESS == "no-reply@ledgersplit.local"
+
+    monkeypatch.setenv("EMAIL_PROVIDER", " Brevo ")
+    monkeypatch.setenv("BREVO_API_KEY", "synthetic-test-key")
+    assert Settings().EMAIL_FROM_ADDRESS == ""
+    monkeypatch.setenv("EMAIL_FROM_ADDRESS", "no-reply@example.com")
+    config = Settings()
+    assert config.EMAIL_PROVIDER == "brevo"
+    assert config.BREVO_API_KEY == "synthetic-test-key"
+    assert config.EMAIL_FROM_ADDRESS == "no-reply@example.com"
+
+    monkeypatch.setenv("EMAIL_PROVIDER", "unsupported")
+    with pytest.raises(ValueError, match="EMAIL_PROVIDER must be smtp or brevo"):
+        Settings()
+
+
 def test_rejects_zero_token_expiration(monkeypatch):
     monkeypatch.setenv("ACCESS_TOKEN_EXPIRE_MINUTES", "0")
 

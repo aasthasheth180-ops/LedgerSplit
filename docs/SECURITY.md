@@ -37,6 +37,8 @@ Residual risks include currently open image findings, recovery-response timing d
 
 SMTP is provider-neutral and uses `SMTP_HOST`, `SMTP_PORT`, optional credentials/TLS/SSL settings and `EMAIL_FROM_ADDRESS`. The Compose stack includes local Mailpit as a free local catcher. `PASSWORD_RESET_URL_BASE` controls the frontend reset link.
 
+Set `EMAIL_PROVIDER=brevo` for HTTPS delivery with `BREVO_API_KEY` and a verified `EMAIL_FROM_ADDRESS`. Delivery errors continue to produce a generic warning. See the [V2 cloud runbook](V2_CLOUD_DEPLOYMENT.md#password-recovery-email) for provider tracking settings and delivery verification.
+
 ## Security boundaries
 
 - Reset links carry tokens in the URL fragment (`#token=...`), which browsers do not send in HTTP requests or referrer headers. The reset page removes the fragment from browser history after reading it, then sends the token in the reset POST body. Raw tokens are not query parameters, Redis keys, analytics fields or application log fields. The tracing exporter uses an allowlist that excludes query strings and request bodies.
