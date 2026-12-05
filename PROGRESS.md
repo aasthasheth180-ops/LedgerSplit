@@ -399,3 +399,17 @@ Local verification passed with 10 focused backend tests and 138 frontend tests. 
 Final review completed. Unknown-currency OCR can derive exact two-decimal unit prices while currency still requires confirmation. Confirmed JPY retains whole-yen precision. An ambiguous tax warning requires an explicit tax entry, including explicit zero when applicable. The 10 focused backend tests, all 138 frontend tests and the production build passed. The hosted test count is unchanged.
 
 Hosted commit f7a6234 passed 931 backend tests and failed the Maple Market tax-field assertion. The parser extracts the literal TAX 0.00 when supplied as recognized text. The failed run did not report raw OCR lines, so omission versus misrecognition remains unverified. The synthetic receipt now prints SALES TAX: 0.00 and reports recognized lines and confidence on assertion failure. Ten focused tests passed locally. Real Tesseract verification of the revised fixture remains pending. The hosted document gate still expects 21 tests.
+
+## Receipt allocation table
+
+The Assign members step now has a scrollable table with member columns, editable per-item quantities and percentages, per-item equal selection, row validation and bulk assignment. Changing methods preserves each draft. The receipt-wide equal, percentage and exact methods retain their existing API meanings.
+
+The existing item API accepts quantities to three decimal places. Equal per-item splits distribute any leftover thousandths in member ID order. Per-item percentages have two decimal places and must convert exactly to supported quantities. Estimates use integer minor units. Server preview and final confirmation remain authoritative for monetary allocations, adjustments and rounding. No backend or deployment changes were needed.
+
+The complete frontend suite passed with 139 tests across 16 files. TypeScript and the production-compatible build passed. Chromium exercised six loopback-only synthetic scenarios at 1440 and 390 pixels, including both themes, all three per-item methods, confirmation and reopening the saved receipt, and an eight-member receipt with 24 items. The isolated backend browser spec was updated and remains pending execution with its test services. Screenshots are under the ignored .venv/receipt-allocation-review directory.
+
+### Receipt allocation final review
+
+The synthetic API now calculates shares from the submitted draft and reuses the applied shares on the saved receipt and expense. Receipt-wide split modes show a pending state until the current server preview returns. Preview results are keyed by document, split method, draft and membership. Late automatic and explicit responses cannot replace the current preview.
+
+Chromium verified a USD 70/30 split through preview, confirmation and saved receipt, and reached the last item and member at mobile width, including the eight-member, 24-item fixture. The complete frontend suite passed with 142 tests across 16 files on the isolated rerun. TypeScript and the production-compatible build passed. Synthetic preview results are stored in memory. The live backend browser workflow was outside this verification.

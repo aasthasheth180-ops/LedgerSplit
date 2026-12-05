@@ -1,9 +1,15 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { ClipboardCheck, FileScan, FileUp, Pencil, Plus, ReceiptText, Trash2 } from "lucide-react";
 import { useApi } from "../hooks/useApi";
 import { useGroups } from "../hooks/useGroups";
 import FinancialWorkspace, { actionClass, cardClass, fieldClass, mutedClass, WorkspaceSkeleton } from "../components/layout/FinancialWorkspace";
+
+import ReceiptAllocationTable, {
+  AllocationSummary, allocateRow, isItemMode, shareItem,
+  type Allocation, type EditableReceiptItem as EditableItem, type ReceiptItem as Item, type ReceiptMode,
+} from "../components/ReceiptAllocationTable";
+import { parseMinor } from "../lib/currency";
 
 type Document = {
   id: string;
@@ -18,8 +24,7 @@ type SplitPreview = {
   shares: Record<string, string>;
   breakdown?: Record<string, { subtotal: string; tax: string; discount: string; tip: string }>;
 };
-type Item = { name: string; quantity: string; unit_price: string; line_total: string };
-type EditableItem = Item & { quantities: Record<string, string> };
+
 type Request = { id: number; debtor_id: number; requester_id: number; amount: string; status: string };
 type Payment = { id: number; from_user_id: number; to_user_id: number; amount: string; status: string };
 type Match = { warnings: string[]; candidate_request_ids: number[]; status: string };
@@ -29,9 +34,18 @@ const button = actionClass;
 const panel = cardClass + " space-y-4";
 const documentLimit = 4_000_000;
 const statusLabel = { queued: "Queued for OCR", review: "Ready for review", failed: "OCR failed", applied: "Applied" };
-const blankItem: EditableItem = { name: "", quantity: "", unit_price: "", line_total: "", quantities: {} };
+const blankItem: EditableItem = { name: "", quantity: "", unit_price: "", line_total: "", allocations: {} };
 const totals = ["subtotal", "tax", "discount", "tip", "total"];
 const json = (body: unknown, method = "POST") => ({ method, body: JSON.stringify(body) });
+
+function exactSharesMatch(shares: [string, string][], total: string, currency: Parameters<typeof parseMinor>[1]) {
+  try {
+    const values = shares.map(([, value]) => parseMinor(value, currency));
+    return values.every(value => value >= 0) && values.reduce((sum, value) => sum + value, 0) === parseMinor(total, currency);
+  } catch {
+    return false;
+  }
+}
 
 function Field({ children, label }: { children: ReactNode; label: string }) {
   return <label className="block space-y-1"><span className="block text-sm font-semibold">{label}</span>{children}</label>;
@@ -111,10 +125,12 @@ export default function FinancialDocumentsPage() {
   const [pollPaused, setPollPaused] = useState(false);
   const [document, setDocument] = useState<Document>();
   const [fields, setFields] = useState<Record<string, string>>({});
-  const [splitMode, setSplitMode] = useState("Items");
-  const [shares, setShares] = useState<Record<string, string>>({});
+  const [splitMode, setSplitMode] = useState<ReceiptMode>("Items");
+  const [receiptShares, setReceiptShares] = useState<Partial<Record<ReceiptMode, Allocation>>>({});
+  const shares = receiptShares[splitMode] ?? {};
   const [items, setItems] = useState<EditableItem[]>([]);
-  const [preview, setPreview] = useState<SplitPreview>();
+  const [previewSnapshot, setPreview] = useState<{ key: string; result: SplitPreview }>();
+  const previewGeneration = useRef<symbol | null>(null);
   const [match, setMatch] = useState<Match>();
   const [requests, setRequests] = useState<Request[]>([]);
   const [payments, setPayments] = useState<Payment[]>([]);
@@ -172,8 +188,8 @@ export default function FinancialDocumentsPage() {
     setFields(record.extraction?.warnings.includes("ambiguous_tax") ? { ...extracted, tax: "" } : extracted);
     setStep(2);
     setSplitMode("Items");
-    setShares({});
-    setItems(record.extraction?.items.map((item) => ({ ...item, quantities: {} })) ?? []);
+    setReceiptShares({});
+    setItems(record.extraction?.items.map((item) => ({ ...item, allocations: {} })) ?? []);
     setPreview(undefined);
     setMatch(undefined);
   }, [saveStatus]);
@@ -273,7 +289,7 @@ export default function FinancialDocumentsPage() {
         setOriginal(undefined);
         setFields({});
         setItems([]);
-        setShares({});
+        setReceiptShares({});
         setPreview(undefined);
         setMatch(undefined);
         setPollPaused(false);
@@ -299,17 +315,48 @@ export default function FinancialDocumentsPage() {
 
   const requiresTaxEntry = kind === "receipt" && document?.extraction?.warnings.includes("ambiguous_tax");
 
+  const memberList = group?.members ?? [];
+  const itemMode = isItemMode(splitMode) ? splitMode : undefined;
+  const rows = itemMode ? items.map(item => allocateRow(item, itemMode, memberList)) : [];
+  const selectedShares = Object.entries(shares)
+    .filter(([id, value]) => value !== "" && memberList.some(member => String(member.user_id) === id));
+  const groupSharesReady = selectedShares.length > 0 && selectedShares.length <= 100 &&
+    (splitMode === "Equal" || (splitMode === "Percent" && selectedShares.every(([, value]) => /^\d{1,3}(?:\.\d{1,2})?$/.test(value.trim())) &&
+      selectedShares.reduce((sum, [, value]) => sum + parseMinor(value, "USD"), 0) === 10_000) ||
+      (splitMode === "Exact" && group !== undefined && exactSharesMatch(selectedShares, fields.total, group.currency)));
+  const assignmentsReady = items.length > 0 && (itemMode ? rows.every(row => row.valid) : groupSharesReady);
+
+  function updateAllocation(index: number, values: Allocation) {
+    if (!itemMode) return;
+    patchItem(index, { allocations: { ...items[index].allocations, [itemMode]: values } });
+  }
+
+  function bulkAssignment(share: boolean, index?: number) {
+    if (!itemMode) return;
+    const updates = items.map((item, position) => {
+      if (index !== undefined && index !== position) return item;
+      const values = share ? shareItem(item, itemMode, memberList) : {};
+      return values ? { ...item, allocations: { ...item.allocations, [itemMode]: values } } : undefined;
+    });
+    if (updates.some(item => item === undefined)) {
+      setError("Some quantities cannot be shared with every member at this precision. Try fewer members or item quantities.");
+      return;
+    }
+    setError("");
+    setItems(updates as EditableItem[]);
+    setPreview(undefined);
+  }
+
   function receiptPayload() {
     return {
       merchant: fields.merchant ?? "", date: fields.date || null,
       description: fields.description?.trim() || null,
-      currency: fields.currency || "", split_mode: splitMode,
-      shares: Object.entries(shares).filter(([, value]) => value !== "").map(([user_id, value]) => ({ user_id: Number(user_id), value })),
+      currency: fields.currency || "", split_mode: itemMode ? "Items" : splitMode,
+      shares: itemMode ? [] : selectedShares.map(([user_id, value]) => ({ user_id: Number(user_id), value })),
       ...Object.fromEntries(totals.map((name) => [name, fields[name] || (["tip", "discount"].includes(name) ? "0" : "")])),
       tax: fields.tax?.trim() || (requiresTaxEntry ? "" : "0"),
-      items: items.map(({ quantities, ...item }) => ({
-        ...item, assignments: Object.entries(quantities)
-          .filter(([, quantity]) => quantity !== "")
+      items: items.map(({ allocations: _allocations, ...item }, index) => ({
+        ...item, assignments: Object.entries(rows[index]?.quantities ?? {})
           .map(([user_id, quantity]) => ({ user_id: Number(user_id), quantity })),
       })),
     };
@@ -317,22 +364,29 @@ export default function FinancialDocumentsPage() {
 
   const writable = Boolean(group && !group.archived_at);
   const draft = JSON.stringify(receiptPayload());
-  const canPreview = Boolean(document && kind === "receipt" && step === 3 && items.length &&
-    (splitMode === "Items" ? items.every(item => Object.values(item.quantities).some(Boolean)) : Object.values(shares).some(Boolean)));
+  const previewKey = JSON.stringify([docPath, kind, splitMode, draft, memberList.map(member => member.user_id).sort((a, b) => a - b)]);
+  const preview = previewSnapshot?.key === previewKey ? previewSnapshot.result : undefined;
+  const canPreview = Boolean(document && kind === "receipt" && step === 3 && assignmentsReady);
+  useLayoutEffect(() => { setPreview(undefined); }, [previewKey]);
+  useLayoutEffect(() => {
+    previewGeneration.current = Symbol();
+    return () => { previewGeneration.current = null; };
+  }, [previewKey, step]);
   useEffect(() => {
-    if (!canPreview) return;
+    if (!canPreview || busy) return;
+    const generation = previewGeneration.current;
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
       void request<SplitPreview>(docPath + "/receipt-preview", {
         method: "POST", body: draft, signal: controller.signal,
       }).then(result => {
-        if (!controller.signal.aborted) setPreview(result);
+        if (!controller.signal.aborted && previewGeneration.current === generation) setPreview({ key: previewKey, result });
       }).catch(() => {
-        if (!controller.signal.aborted) setPreview(undefined);
+        if (!controller.signal.aborted && previewGeneration.current === generation) setPreview(undefined);
       });
     }, 400);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [canPreview, docPath, draft, request]);
+  }, [busy, canPreview, docPath, draft, previewKey, request]);
   const visit = uploaded.filter(entry => entry.groupId === groupId && entry.kind === kind);
   const visibleUploads = group ? [...visit, ...(history?.items ?? [])
     .filter(record => !visit.some(entry => entry.record.id === record.id))
@@ -642,50 +696,55 @@ export default function FinancialDocumentsPage() {
             </div>
           </div>}
           {step === 3 && <>
-          <h3 className="text-lg font-bold">Assign members</h3>
-          <p className={mutedClass}>Assign the full quantity of every item. Tax, tip and discount follow each member’s item shares. LedgerSplit distributes remaining cents deterministically.</p>
-          <Field label="Split method">
-            <select className={control} value={splitMode} onChange={(e) => {
-              setSplitMode(e.target.value); setShares({}); setPreview(undefined);
-            }}>
-              <option value="Items">Item quantities</option><option>Equal</option><option>Percent</option><option>Exact</option>
-            </select>
-          </Field>
-          {splitMode !== "Items" && group?.members.map((member) => <Field key={member.user_id} label={"Share for " + (member.full_name || member.user_id)}>
-            {splitMode === "Equal" ? <input type="checkbox" checked={shares[member.user_id] === "1"} onChange={(e) => {
-              setShares({ ...shares, [member.user_id]: e.target.checked ? "1" : "" }); setPreview(undefined);
-            }} /> : <input className={control} inputMode="decimal" value={shares[member.user_id] || ""} onChange={(e) => {
-              setShares({ ...shares, [member.user_id]: e.target.value }); setPreview(undefined);
-            }} />}
-          </Field>)}
-          </>}
-          {step === 3 && splitMode === "Items" && items.map((item, index) => <fieldset className="space-y-3 rounded-xl border border-[#dce7db] bg-[#f7f9f6] p-4 dark:border-[#35483b] dark:bg-[#232b25]" key={index}>
-            <legend className="px-2 font-semibold">{item.name || "Item " + (index + 1)}</legend>
-            <div className="space-y-3">
-              <div className="flex flex-wrap gap-3 text-sm">
-                {group.members.map(member => <button type="button" key={member.user_id} className={button} onClick={() => patchItem(index, { quantities: { [member.user_id]: item.quantity } })}>{member.full_name || "Member " + member.user_id}</button>)}
-                <button type="button" className="underline" onClick={() => {
-                  const members = group.members.map(member => member.user_id).sort((a, b) => a - b);
-                  const thousandths = /^\d+(?:\.\d{1,3})?$/.test(item.quantity) ? Math.round(Number(item.quantity) * 1000) : 0;
-                  if (!Number.isSafeInteger(thousandths) || !members.length || thousandths < members.length) {
-                    setError("Enter a quantity that can be divided among the group members."); return;
-                  }
-                  setError("");
-                  patchItem(index, { quantities: Object.fromEntries(members.map((id, position) => [
-                    id, String((Math.floor(thousandths / members.length) + Number(position < thousandths % members.length)) / 1000),
-                  ])) });
-                }}>Share with all members</button>
-                <button type="button" className="underline" onClick={() => patchItem(index, { quantities: {} })}>Clear assignments</button>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-lg font-bold">Assign members</h3>
+                <p className={mutedClass}>{fields.merchant} / {items.length} items / {fields.total} {group.currency}</p>
               </div>
-              <div className="grid gap-3 sm:grid-cols-2">
-              {group.members.map((member) => <Field key={member.user_id} label={"Quantity for " + (member.full_name || member.user_id)}>
-                <input className={control} inputMode="decimal" value={item.quantities[member.user_id] ?? ""} onChange={(e) => {
-                  patchItem(index, { quantities: { ...item.quantities, [member.user_id]: e.target.value } });
-                }} />
-              </Field>)}
-              </div>
+              {original && <details className="max-w-52 text-sm">
+                <summary className="cursor-pointer font-semibold underline">View original receipt</summary>
+                <ImagePreview file={original} large />
+              </details>}
             </div>
-          </fieldset>)}
+            <Field label="Split method">
+              <select className={control + " sm:max-w-xs"} value={splitMode} onChange={event => {
+                setSplitMode(event.target.value as ReceiptMode); setPreview(undefined); setError("");
+              }}>
+                <optgroup label="Split each item">
+                  <option value="Items">Item quantities</option>
+                  <option value="ItemEqual">Equal per item</option>
+                  <option value="ItemPercent">Percentage per item</option>
+                </optgroup>
+                <optgroup label="Split the whole receipt">
+                  <option value="Equal">Receipt-wide equal</option>
+                  <option value="Percent">Receipt-wide percentage</option>
+                  <option value="Exact">Receipt-wide exact amounts</option>
+                </optgroup>
+              </select>
+            </Field>
+            {itemMode ? <>
+              <p className={mutedClass}>{itemMode === "ItemEqual"
+                ? "Select members on each row. Any leftover thousandth of a unit is assigned in member ID order."
+                : itemMode === "ItemPercent" ? "Each row must total 100%. Percentages can have two decimals and must convert to quantities with up to three decimals."
+                  : "Assign the full purchased quantity on each row, using up to three decimal places."}</p>
+              <ReceiptAllocationTable items={items} rows={rows} mode={itemMode} members={memberList}
+                onChange={updateAllocation} onBulk={bulkAssignment} />
+            </> : <div className="grid gap-3 sm:grid-cols-2">
+              {memberList.map(member => {
+                const update = (value: string) => {
+                  setReceiptShares(previous => ({ ...previous, [splitMode]: { ...previous[splitMode], [member.user_id]: value } }));
+                  setPreview(undefined);
+                };
+                return <Field key={member.user_id} label={"Share for " + (member.full_name || member.user_id)}>
+                  {splitMode === "Equal"
+                    ? <input type="checkbox" checked={shares[member.user_id] === "1"} onChange={event => update(event.target.checked ? "1" : "")} />
+                    : <input className={control} inputMode="decimal" value={shares[member.user_id] || ""} onChange={event => update(event.target.value)} />}
+                </Field>;
+              })}
+            </div>}
+            <AllocationSummary items={items} rows={rows} members={memberList} currency={group.currency}
+              total={fields.total ?? ""} serverShares={preview?.shares} receiptWide={!itemMode} ready={assignmentsReady} />
+          </>}
           {step === 4 && <div className="grid items-start gap-4 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
             {original && <section className={panel}><h3 className="font-bold">Original receipt</h3><ImagePreview file={original} large /></section>}
             <section className={panel}>
@@ -703,17 +762,23 @@ export default function FinancialDocumentsPage() {
           </div>}
           <div className="flex flex-wrap gap-2">
             {step > 2 && <button type="button" className="underline" disabled={busy} onClick={() => { setStep(step - 1); setPreview(undefined); }}>Back</button>}
-            {step === 3 && <button type="button" className={button} disabled={busy} onClick={() => void act(async () => {
-              const result = await request<SplitPreview>(docPath + "/receipt-preview", json(receiptPayload()));
-              setPreview(result);
-              setStep(4);
+            {step === 3 && <button type="button" className={button} disabled={busy || !assignmentsReady} onClick={() => void act(async () => {
+              const generation = previewGeneration.current;
+              try {
+                const result = await request<SplitPreview>(docPath + "/receipt-preview", { method: "POST", body: draft });
+                if (previewGeneration.current !== generation) return;
+                setPreview({ key: previewKey, result });
+                setStep(4);
+              } catch (error) {
+                if (previewGeneration.current === generation) throw error;
+              }
             })}>Preview shares</button>}
             {step === 4 && <button type="button" className={button} disabled={!writable || busy || !preview} onClick={() => void act(async () => {
               const result = await request<{ expense_id: number }>(docPath + "/apply-receipt", json(receiptPayload()));
               navigate("/expenses", { state: { receiptExpenseId: result.expense_id } });
             })}>Confirm &amp; Create Expense</button>}
           </div>
-          {preview && <section className={panel}>
+          {step === 4 && preview && <section className={panel}>
             <h3 className="font-bold">Split summary</h3>
             <ul className="space-y-2">{Object.entries(preview.shares).map(([id, share]) => {
               const parts = preview.breakdown?.[id];

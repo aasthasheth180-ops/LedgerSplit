@@ -116,8 +116,12 @@ test("review a receipt and settle screenshot evidence across desktop and mobile"
     await alice.getByLabel("Unit price for item 1", { exact: true }).fill("1");
     await alice.getByLabel("Line total for item 1", { exact: true }).fill("10");
     await alice.getByRole("button", { name: "Continue to Assign Members" }).click();
-    await alice.getByLabel("Quantity for Alice Browser").fill("3");
-    await alice.getByLabel("Quantity for Bob Browser").fill("7");
+    const allocationTable = alice.getByRole("table", { name: "Receipt item allocations" });
+    await expect(allocationTable.getByRole("columnheader", { name: "Alice Browser" })).toBeVisible();
+    await expect(alice.getByRole("button", { name: "Preview shares" })).toBeDisabled();
+    await allocationTable.getByRole("textbox", { name: /^Quantity for Alice Browser:/ }).fill("3");
+    await expect(alice.getByRole("button", { name: "Preview shares" })).toBeDisabled();
+    await allocationTable.getByRole("textbox", { name: /^Quantity for Bob Browser:/ }).fill("7");
     await alice.getByRole("button", { name: "Preview shares" }).click();
     await expect(alice.getByText("Bob Browser / 7.01 USD")).toBeVisible();
     await alice.getByRole("button", { name: "Confirm & Create Expense" }).click();
