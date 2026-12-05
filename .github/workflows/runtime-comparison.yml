@@ -210,7 +210,7 @@ jobs:
             --junitxml=runtime-report/ocr-tests.xml \
             | tee runtime-report/ocr-tests.txt
 
-          python -c 'import xml.etree.ElementTree as E; s=E.parse("runtime-report/ocr-tests.xml").findall(".//testsuite"); assert s; assert sum(int(x.get("tests",0)) for x in s)==16; assert all(int(x.get(k,0))==0 for x in s for k in ("failures","errors","skipped")); print("All 16 financial document tests passed")'
+          python -c 'import xml.etree.ElementTree as E; s=E.parse("runtime-report/ocr-tests.xml").findall(".//testsuite"); assert s; assert sum(int(x.get("tests",0)) for x in s)==21; assert all(int(x.get(k,0))==0 for x in s for k in ("failures","errors","skipped")); print("All 21 financial document tests passed")'
 
       - name: Run full backend regression inside Alpine
         if: matrix.runtime == 'alpine'

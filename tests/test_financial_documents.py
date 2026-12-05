@@ -34,7 +34,7 @@ from tests.test_payment_service import payment_setup
 
 
 def synthetic_image(lines):
-    image = Image.new("RGB", (800, 420), "white")
+    image = Image.new("RGB", (800, max(420, 80 + 49 * len(lines))), "white")
     drawing = ImageDraw.Draw(image)
     font = ImageFont.load_default(size=35)
     for index, line in enumerate(lines):
@@ -102,6 +102,113 @@ def test_quantity_price_columns_extract_only_explicit_values():
     }
     assert result["items"][1]["quantity"] == ""
     assert "tax" not in result["fields"]
+
+
+def test_maple_market_receipt_ocr():
+    lines = [
+        "MAPLE MARKET", "ITEM QTY AMOUNT", "Milk 2 8.00", "Bread 2 6.00",
+        "Eggs 1 6.00", "Rice 1 20.00", "Vegetables 1 16.00", "Chicken 2 24.00",
+        "Fruit 1 12.00", "Juice 2 8.00", "SUBTOTAL 100.00", "TAX 0.00", "TOTAL USD 100.00",
+    ]
+    result = extract_document("receipt", FixtureOCR(lines).recognize(synthetic_image(lines)))
+    assert [(item["name"].casefold(), item["quantity"], item["unit_price"], item["line_total"])
+            for item in result["items"]] == [
+        ("milk", "2", "4.00", "8.00"), ("bread", "2", "3.00", "6.00"),
+        ("eggs", "1", "6.00", "6.00"), ("rice", "1", "20.00", "20.00"),
+        ("vegetables", "1", "16.00", "16.00"), ("chicken", "2", "12.00", "24.00"),
+        ("fruit", "1", "12.00", "12.00"), ("juice", "2", "4.00", "8.00"),
+    ]
+    assert result["fields"] == {
+        "merchant": "MAPLE MARKET", "subtotal": "100.00", "tax": "0.00",
+        "currency": "USD", "total": "100.00",
+    }
+    assert "incomplete_item_details" not in result["warnings"]
+
+
+def receipt_from_lines(*lines):
+    return extract_document("receipt", [RecognizedLine(line, 96) for line in ("MARKET", *lines)])
+
+
+def test_receipt_layouts_preserve_numeric_product_names():
+    for header, line, name, quantity, price in [
+        ("Item Quantity Unit Price Amount", "Model 2 2 4.00 8.00", "Model 2", "2", "4.00"),
+        ("Qty Item Unit Price Total", "2 iPhone 15 4.00 8.00", "iPhone 15", "2", "4.00"),
+        ("Item Amount", "Model 2 8.00", "Model 2", "", ""),
+        ("Item Qty Amount", "Vitamin B12 2 8.00", "Vitamin B12", "2", "4.00"),
+        ("Item Qty Amount", "Model 2 2 8.00", "Model 2", "2", "4.00"),
+        ("", "2 \u00d7 Vitamin B12 @ 4.00 8.00", "Vitamin B12", "2", "4.00"),
+        ("", "iPhone 15 8.00", "iPhone 15", "", ""),
+        ("", "Vitamin B12 8.00", "Vitamin B12", "", ""),
+    ]:
+        result = receipt_from_lines(header, line, "TOTAL USD 8.00")
+        assert result["items"] == [{
+            "name": name, "quantity": quantity, "unit_price": price, "line_total": "8.00", "confidence": 96,
+        }], (header, line)
+
+
+def test_receipt_six_currencies_and_regional_amounts():
+    for text, currency, amount in [
+        ("USD 1,250.50", "USD", "1250.50"), ("EUR 1.250,50", "EUR", "1250.50"),
+        ("\u20ac100,50", "EUR", "100.50"), ("\u00a3100.50", "GBP", "100.50"),
+        ("C$100.50", "CAD", "100.50"), ("CAD 100.50", "CAD", "100.50"),
+        ("JPY 1,500", "JPY", "1500"), ("\u00a51,500", None, None),
+        ("JPY \u00a51,500", "JPY", "1500"), ("\u00a51,500 JPY", "JPY", "1500"),
+        ("\u20b91,250.50", "INR", "1250.50"), ("INR 1,25,000.50", "INR", "125000.50"),
+    ]:
+        fields = receipt_from_lines("TOTAL " + text)["fields"]
+        assert fields.get("currency") == currency, text
+        assert fields.get("total") == amount, text
+    jpy = receipt_from_lines("ITEM QTY AMOUNT", "Tea 2 1500", "TOTAL JPY 1500")
+    assert jpy["items"][0]["unit_price"] == "750"
+    fractional = receipt_from_lines("TOTAL JPY 1.50")
+    assert "total" not in fractional["fields"]
+    assert "receipt_currency_precision" in fractional["warnings"]
+
+
+def test_receipt_ambiguities_require_manual_review():
+    dollar = receipt_from_lines("TOTAL $100.50", "01/02/2026")
+    assert "currency" not in dollar["fields"] and "date" not in dollar["fields"]
+    assert {"ambiguous_currency_symbol", "ambiguous_date"} <= set(dollar["warnings"])
+    unknown = receipt_from_lines("ITEM QTY AMOUNT", "Tea 2 3.00", "Coffee 3 10.00", "TOTAL $13.00")
+    assert "currency" not in unknown["fields"]
+    assert [item["unit_price"] for item in unknown["items"]] == ["1.50", ""]
+    assert receipt_from_lines("CAD", "TOTAL $100.50")["fields"]["currency"] == "CAD"
+    conflict = receipt_from_lines("SUBTOTAL USD 2.00", "TOTAL CAD 2.00")
+    assert "currency" not in conflict["fields"] and "ambiguous_currency" in conflict["warnings"]
+    ambiguous = receipt_from_lines("TOTAL EUR 1,250")
+    assert "total" not in ambiguous["fields"] and "ambiguous_amount_format" in ambiguous["warnings"]
+    assert receipt_from_lines("02/13/2026")["fields"]["date"] == "2026-02-13"
+    assert receipt_from_lines("13/02/2026")["fields"]["date"] == "2026-02-13"
+    incomplete = receipt_from_lines(
+        "ITEM QTY AMOUNT", "Milk 0 8.00", "Bread 3 10.00", "Tea 4.00", "Coffee 1,000 4.00", "TOTAL USD 26.00",
+    )
+    assert [(item["quantity"], item["unit_price"]) for item in incomplete["items"]] == [
+        ("", ""), ("3", ""), ("", ""), ("", ""),
+    ]
+    assert {"invalid_item_quantity", "ambiguous_item_quantity", "inexact_item_unit_price",
+            "incomplete_item_details"} <= set(incomplete["warnings"])
+    assert receipt_from_lines("ITEM QTY AMOUNT", "Tea 2 3", "TOTAL JPY 3")["items"][0]["unit_price"] == ""
+
+
+def test_receipt_adjustments_avoid_counting_tax_twice_and_preserve_payment_parser():
+    for tax_label in ("Tax", "Sales tax", "GST (5%)", "VAT 5%"):
+        assert receipt_from_lines(tax_label + " USD 5.00")["fields"]["tax"] == "5.00"
+    result = receipt_from_lines(
+        "SUB TOTAL USD 100.00", "GST 4.00", "VAT 3.00", "TOTAL TAX 7.00",
+        "DISCOUNT -2.00", "GRATUITY 5.00", "GRAND TOTAL USD 110.00",
+    )
+    assert {key: result["fields"][key] for key in ("subtotal", "tax", "discount", "tip", "total")} == {
+        "subtotal": "100.00", "tax": "7.00", "discount": "2.00", "tip": "5.00", "total": "110.00",
+    }
+    assert "receipt_total_discrepancy" not in result["warnings"]
+    assert "ambiguous_tax" in receipt_from_lines("VAT 5.00", "GST 3.00")["warnings"]
+    assert "ambiguous_tax" in receipt_from_lines("TOTAL TAX 2.00", "VAT 5.00")["warnings"]
+    payment = extract_document("payment", [
+        RecognizedLine(line, 96) for line in ("Zelle", "AMOUNT PAID USD 12.50", "2026-02-13", "Ref: TEST-15")
+    ])
+    assert payment["fields"] == {
+        "provider": "Zelle", "currency": "USD", "amount": "12.50", "date": "2026-02-13", "reference": "TEST-15",
+    }
 
 
 def test_upload_history_paginates_private_active_documents(client, historical_group, as_user):

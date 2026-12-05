@@ -57,12 +57,43 @@ it("uploads a private receipt and previews corrected allocations", async () => {
   await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
   expect(request.mock.calls[0][1].body).toBe(file);
   expect(JSON.parse(request.mock.calls[1][1].body)).toMatchObject({
-    merchant: "Corrected Market", items: [{ name: "Corrected bread", assignments: [{ user_id: 2, quantity: "1" }] }],
+    merchant: "Corrected Market", tax: "0", items: [{ name: "Corrected bread", assignments: [{ user_id: 2, quantity: "1" }] }],
   });
   fireEvent.click(screen.getByRole("button", { name: "Confirm & Create Expense" }));
   await waitFor(() => expect(request.mock.calls[2][0]).toContain("/apply-receipt"));
 });
 
+
+it("requires manual receipt currency and tax when OCR reports ambiguity", async () => {
+  request.mockResolvedValueOnce({
+    id: "ambiguous-receipt", status: "review", extraction: {
+      fields: { merchant: "Sample shop", subtotal: "2.00", total: "2.00" },
+      items: [{ name: "Bread", quantity: "1", unit_price: "2.00", line_total: "2.00" }],
+      confidence: {}, warnings: ["ambiguous_currency_symbol", "ambiguous_tax"],
+    },
+  });
+  render(<MemoryRouter><FinancialDocumentsPage /></MemoryRouter>);
+  fireEvent.change(screen.getByLabelText("Group"), { target: { value: "1" } });
+  fireEvent.change(screen.getByLabelText("PNG or JPEG image"), {
+    target: { files: [new File(["png"], "synthetic.png", { type: "image/png" })] },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Scan Receipt" }));
+  const next = await screen.findByRole("button", { name: "Continue to Assign Members" });
+  const currency = screen.getByRole<HTMLInputElement>("textbox", { name: /^Currency/ });
+  expect(currency.value).toBe("");
+  expect(screen.getByText(/Suggested group currency: USD/)).toBeTruthy();
+  fireEvent.click(next);
+  expect(screen.getByRole("alert").textContent).toContain("Enter the receipt currency");
+  fireEvent.change(currency, { target: { value: "USD" } });
+  fireEvent.click(next);
+  expect(screen.getByRole("alert").textContent).toContain("Enter the receipt tax");
+  const tax = screen.getByRole<HTMLInputElement>("textbox", { name: /^Tax/ });
+  expect(tax.value).toBe("");
+  expect(request).toHaveBeenCalledTimes(1);
+  fireEvent.change(tax, { target: { value: "0" } });
+  fireEvent.click(next);
+  expect(screen.getByRole("heading", { name: "Assign members" })).toBeTruthy();
+});
 
 it("reopens saved itemization and displays committed member shares", async () => {
   request.mockImplementation((path: string) => Promise.resolve(path.endsWith("/image")

@@ -168,7 +168,8 @@ export default function FinancialDocumentsPage() {
     setDocument(record);
     saveStatus(record);
     setPollPaused(false);
-    setFields(record.extraction?.fields ?? {});
+    const extracted = record.extraction?.fields ?? {};
+    setFields(record.extraction?.warnings.includes("ambiguous_tax") ? { ...extracted, tax: "" } : extracted);
     setStep(2);
     setSplitMode("Items");
     setShares({});
@@ -296,13 +297,16 @@ export default function FinancialDocumentsPage() {
     });
   }
 
+  const requiresTaxEntry = kind === "receipt" && document?.extraction?.warnings.includes("ambiguous_tax");
+
   function receiptPayload() {
     return {
       merchant: fields.merchant ?? "", date: fields.date || null,
       description: fields.description?.trim() || null,
-      currency: fields.currency || group?.currency, split_mode: splitMode,
+      currency: fields.currency || "", split_mode: splitMode,
       shares: Object.entries(shares).filter(([, value]) => value !== "").map(([user_id, value]) => ({ user_id: Number(user_id), value })),
-      ...Object.fromEntries(totals.map((name) => [name, fields[name] || (["tax", "tip", "discount"].includes(name) ? "0" : "")])),
+      ...Object.fromEntries(totals.map((name) => [name, fields[name] || (["tip", "discount"].includes(name) ? "0" : "")])),
+      tax: fields.tax?.trim() || (requiresTaxEntry ? "" : "0"),
       items: items.map(({ quantities, ...item }) => ({
         ...item, assignments: Object.entries(quantities)
           .filter(([, quantity]) => quantity !== "")
@@ -338,6 +342,10 @@ export default function FinancialDocumentsPage() {
   const field = (name: string, title = name, type = "text") => (
     <Field key={name} label={title}>
       <input className={control} type={type} value={fields[name] ?? ""} onChange={(e) => changeField(name, e.target.value)} />
+      {kind === "receipt" && name === "currency" && !fields.currency && group &&
+        <span className={mutedClass}>Enter the currency printed on the receipt. Suggested group currency: {group.currency}.</span>}
+      {name === "tax" && requiresTaxEntry &&
+        <span className={mutedClass}>Check the receipt and enter the tax amount. Enter 0 if there is no tax.</span>}
       {document?.extraction?.confidence[name] !== undefined && document.extraction.fields[name] === fields[name] &&
         <span className="text-xs">OCR confidence {document.extraction.confidence[name]}%</span>}
     </Field>
@@ -619,7 +627,18 @@ export default function FinancialDocumentsPage() {
                   setItems(previous => [...previous, blankItem]); setPreview(undefined);
                 }}><Plus size={16} aria-hidden="true" />Add item</button>
               </section>
-              <button type="button" className={button} disabled={busy || !items.length} onClick={() => setStep(3)}>Continue to Assign Members</button>
+              <button type="button" className={button} disabled={busy || !items.length} onClick={() => {
+                if (!fields.currency?.trim()) {
+                  setError("Enter the receipt currency before assigning members.");
+                  return;
+                }
+                if (requiresTaxEntry && !fields.tax?.trim()) {
+                  setError("Enter the receipt tax before assigning members.");
+                  return;
+                }
+                setError("");
+                setStep(3);
+              }}>Continue to Assign Members</button>
             </div>
           </div>}
           {step === 3 && <>
