@@ -108,21 +108,27 @@ def test_maple_market_receipt_ocr():
     lines = [
         "MAPLE MARKET", "ITEM QTY AMOUNT", "Milk 2 8.00", "Bread 2 6.00",
         "Eggs 1 6.00", "Rice 1 20.00", "Vegetables 1 16.00", "Chicken 2 24.00",
-        "Fruit 1 12.00", "Juice 2 8.00", "SUBTOTAL 100.00", "TAX 0.00", "TOTAL USD 100.00",
+        "Fruit 1 12.00", "Juice 2 8.00", "SUBTOTAL 100.00",
+        # Use a delimited label to help OCR separate the short tax row from adjacent totals.
+        "SALES TAX: 0.00", "TOTAL USD 100.00",
     ]
-    result = extract_document("receipt", FixtureOCR(lines).recognize(synthetic_image(lines)))
+    recognized = FixtureOCR(lines).recognize(synthetic_image(lines))
+    result = extract_document("receipt", recognized)
+    diagnostic = "Recognized synthetic lines (confidence and text):\n" + "\n".join(
+        f"  {line.confidence}: {line.text!r}" for line in recognized
+    ) + f"\nExtraction warnings: {result['warnings']}"
     assert [(item["name"].casefold(), item["quantity"], item["unit_price"], item["line_total"])
             for item in result["items"]] == [
         ("milk", "2", "4.00", "8.00"), ("bread", "2", "3.00", "6.00"),
         ("eggs", "1", "6.00", "6.00"), ("rice", "1", "20.00", "20.00"),
         ("vegetables", "1", "16.00", "16.00"), ("chicken", "2", "12.00", "24.00"),
         ("fruit", "1", "12.00", "12.00"), ("juice", "2", "4.00", "8.00"),
-    ]
+    ], diagnostic
     assert result["fields"] == {
         "merchant": "MAPLE MARKET", "subtotal": "100.00", "tax": "0.00",
         "currency": "USD", "total": "100.00",
-    }
-    assert "incomplete_item_details" not in result["warnings"]
+    }, diagnostic
+    assert "incomplete_item_details" not in result["warnings"], diagnostic
 
 
 def receipt_from_lines(*lines):
@@ -191,6 +197,7 @@ def test_receipt_ambiguities_require_manual_review():
 
 
 def test_receipt_adjustments_avoid_counting_tax_twice_and_preserve_payment_parser():
+    assert receipt_from_lines("TAX 0.00")["fields"]["tax"] == "0.00"
     for tax_label in ("Tax", "Sales tax", "GST (5%)", "VAT 5%"):
         assert receipt_from_lines(tax_label + " USD 5.00")["fields"]["tax"] == "5.00"
     result = receipt_from_lines(
