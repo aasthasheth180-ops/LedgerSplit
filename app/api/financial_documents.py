@@ -16,7 +16,13 @@ from app.schemas.expense import ExpenseCreate, ExpenseSplitCreate
 from app.services.expense_service import create_expense
 from app.services.group_service import get_membership
 from app.services.receipt_allocation import ReceiptReview, receipt_allocations
-from app.services.document_service import MAX_BYTES, authorize_group, owned_document, save_document
+from app.services.document_service import (
+    MAX_BYTES,
+    authorize_group,
+    owned_document,
+    save_document,
+    delete_receipt,
+)
 
 router = APIRouter(prefix="/groups/{group_id}/documents", tags=["Financial documents"])
 
@@ -183,3 +189,20 @@ def retry_document(
     document.available_at = datetime.now(timezone.utc)
     db.commit()
     return summary(document)
+
+
+@router.delete("/{document_id:uuid}", status_code=204)
+def remove_document(
+    group_id: int,
+    document_id: UUID,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    delete_receipt(
+        db,
+        group_id,
+        user.id,
+        document_id,
+    )
+
+    return Response(status_code=204)

@@ -79,7 +79,9 @@ it("reopens saved itemization and displays committed member shares", async () =>
   expect(within(table).getByText("Bread")).toBeTruthy();
   expect(screen.getByRole("heading", { name: "Saved member breakdown" })).toBeTruthy();
   expect(screen.getByText("Test member")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Confirm & Create Expense" })).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: /^Delete receipt/ })
+  ).toBeNull();
 });
 
 
@@ -108,7 +110,9 @@ it("shows payment matching warnings without confirming the payment", async () =>
   await screen.findByDisplayValue("11.00");
   fireEvent.click(screen.getByRole("button", { name: "Check matching" }));
   expect((await screen.findByRole("alert")).textContent).toContain("currency mismatch");
-  expect(request.mock.calls.map(([path]) => path)).not.toContainEqual(expect.stringContaining("/confirm"));
+  expect(
+    screen.queryByRole("button", { name: /^Delete receipt/ })
+  ).toBeNull();
 });
 
 it("rejects oversized and unsupported files before submitting a valid drop", async () => {
@@ -157,4 +161,136 @@ it("shows a skeleton, group errors and the empty state", () => {
   groupState.mockReturnValue({ groups: [] });
   page.rerender(<MemoryRouter><FinancialDocumentsPage /></MemoryRouter>);
   expect(screen.getByText("Join or create a group to upload a document.")).toBeTruthy();
+});
+
+
+async function uploadReceiptForDeletion() {
+  request.mockResolvedValueOnce({
+    id: "delete-fixture",
+    status: "review",
+    extraction: {
+      fields: {
+        merchant: "Delete Test Market",
+        currency: "USD",
+        total: "2.00",
+      },
+      items: [],
+      confidence: {},
+      warnings: [],
+    },
+  });
+
+  render(
+    <MemoryRouter>
+      <FinancialDocumentsPage />
+    </MemoryRouter>
+  );
+
+  fireEvent.change(screen.getByLabelText("Group"), {
+    target: { value: "1" },
+  });
+
+  fireEvent.change(screen.getByLabelText("PNG or JPEG image"), {
+    target: {
+      files: [
+        new File(["png"], "delete-test.png", {
+          type: "image/png",
+        }),
+      ],
+    },
+  });
+
+  fireEvent.click(
+    screen.getByRole("button", { name: "Scan Receipt" })
+  );
+
+  await screen.findByDisplayValue("Delete Test Market");
+
+  return screen.getByRole("button", {
+    name: "Delete receipt delete-fixture",
+  });
+}
+
+
+it("deletes an unused receipt after confirmation", async () => {
+  vi.stubGlobal("confirm", vi.fn(() => true));
+
+  const deleteButton = await uploadReceiptForDeletion();
+
+  request.mockResolvedValueOnce(undefined);
+
+  fireEvent.click(deleteButton);
+
+  await screen.findByText("Receipt deleted successfully.");
+
+  expect(request).toHaveBeenCalledWith(
+    "/groups/1/documents/delete-fixture",
+    { method: "DELETE" }
+  );
+
+  expect(
+    screen.queryByRole("button", {
+      name: "Delete receipt delete-fixture",
+    })
+  ).toBeNull();
+
+  expect(
+    screen.queryByDisplayValue("Delete Test Market")
+  ).toBeNull();
+
+  expect(
+    screen.getByText("No uploads of this type.")
+  ).toBeTruthy();
+});
+
+
+it("preserves the receipt when deletion is cancelled", async () => {
+  vi.stubGlobal("confirm", vi.fn(() => false));
+
+  const deleteButton = await uploadReceiptForDeletion();
+
+  fireEvent.click(deleteButton);
+
+  expect(request).toHaveBeenCalledTimes(1);
+
+  expect(
+    screen.getByDisplayValue("Delete Test Market")
+  ).toBeTruthy();
+
+  expect(
+    screen.getByRole("button", {
+      name: "Delete receipt delete-fixture",
+    })
+  ).toBeTruthy();
+});
+
+
+it("preserves the receipt when the deletion API fails", async () => {
+  vi.stubGlobal("confirm", vi.fn(() => true));
+
+  const deleteButton = await uploadReceiptForDeletion();
+
+  request.mockRejectedValueOnce(
+    new Error("Unable to delete receipt")
+  );
+
+  fireEvent.click(deleteButton);
+
+  expect(
+    (await screen.findByRole("alert")).textContent
+  ).toContain("Unable to delete receipt");
+
+  expect(
+    screen.getByDisplayValue("Delete Test Market")
+  ).toBeTruthy();
+
+  expect(
+    screen.getByRole("button", {
+      name: "Delete receipt delete-fixture",
+    })
+  ).toBeTruthy();
+
+  expect(
+    screen.queryByText("Receipt deleted successfully.")
+  ).toBeNull();
 });

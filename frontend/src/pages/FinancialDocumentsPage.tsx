@@ -130,6 +130,7 @@ export default function FinancialDocumentsPage() {
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const deletedDocuments = useRef(new Set<string>());
   const group = groups.isLoading || groups.error ? undefined : groups.groups.find((record) => String(record.id) === groupId);
   const base = "/groups/" + groupId;
   const docPath = base + "/documents/" + document?.id;
@@ -163,6 +164,7 @@ export default function FinancialDocumentsPage() {
   }, [groupId, kind]);
 
   const adopt = useCallback((record: Document) => {
+    if (deletedDocuments.current.has(record.id)) return;
     setDocument(record);
     saveStatus(record);
     setPollPaused(false);
@@ -178,12 +180,12 @@ export default function FinancialDocumentsPage() {
   const openDocument = useCallback(async (id: string, signal?: AbortSignal) => {
     const path = base + "/documents/" + encodeURIComponent(id);
     const record = await request<Document>(path, { signal });
-    if (signal?.aborted) return;
+    if (signal?.aborted || deletedDocuments.current.has(id)) return;
     adopt(record);
     setOriginal(undefined);
     try {
       const blob = await request<Blob>(path + "/image", { signal, headers: { Accept: "image/png" } });
-      if (!signal?.aborted) setOriginal(blob);
+      if (!signal?.aborted && !deletedDocuments.current.has(id)) setOriginal(blob);
     } catch {
       // Metadata and manual review remain available if the image cannot be retrieved.
     }
@@ -253,6 +255,35 @@ export default function FinancialDocumentsPage() {
     });
   }
 
+  function deleteReceipt(record: Document) {
+    if (busy || !writable || kind !== "receipt" ||
+        record.status === "applied" || record.expense_id != null ||
+        record.reviewed != null) return;
+    if (!window.confirm("Delete this receipt permanently? This will remove the uploaded image and extracted details. Existing expenses and balances will not change.")) return;
+    void act(async () => {
+      await request(base + "/documents/" + encodeURIComponent(record.id), { method: "DELETE" });
+      deletedDocuments.current.add(record.id);
+      setUploaded(previous => previous.filter(entry => entry.record.id !== record.id));
+      setHistory(previous => previous ? {
+        ...previous, items: previous.items.filter(item => item.id !== record.id),
+      } : previous);
+      if (document?.id === record.id) {
+        setDocument(undefined);
+        setOriginal(undefined);
+        setFields({});
+        setItems([]);
+        setShares({});
+        setPreview(undefined);
+        setMatch(undefined);
+        setPollPaused(false);
+        setStep(2);
+        setParams({});
+      }
+      setHistoryRevision(value => value + 1);
+      setNotice("Receipt deleted successfully.");
+    });
+  }
+
   function downloadImage(path: string) {
     void act(async () => {
       const image = await request<Blob>(path, { headers: { Accept: "image/png" } });
@@ -301,7 +332,7 @@ export default function FinancialDocumentsPage() {
   const visit = uploaded.filter(entry => entry.groupId === groupId && entry.kind === kind);
   const visibleUploads = group ? [...visit, ...(history?.items ?? [])
     .filter(record => !visit.some(entry => entry.record.id === record.id))
-    .map(record => ({ groupId, kind, record }))] : [];
+    .map(record => ({ groupId, kind, record }))].filter(entry => !deletedDocuments.current.has(entry.record.id)) : [];
   const activeStep = !document ? 1 : document.status === "applied" ? 5 : document.status === "queued" ? 2 : step;
   const pendingRequests = requests.filter((record) => record.status === "pending" && record.debtor_id === groups.currentUserId);
   const field = (name: string, title = name, type = "text") => (
@@ -504,7 +535,17 @@ export default function FinancialDocumentsPage() {
             <button type="button" className="break-all text-left text-sm font-semibold underline" disabled={busy} onClick={() => { if (document?.id !== record.id) void act(() => openDocument(record.id)); }}>
               {record.extraction?.fields.merchant || (kind === "receipt" ? "Receipt " : "Payment evidence ") + record.id.slice(0, 8)}
             </button>
-            <span className="rounded-full bg-[#e3efe5] px-3 py-1 text-xs font-semibold text-[#325f3f] dark:bg-[#304236] dark:text-[#d4efda]">{statusLabel[record.status]}</span>
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="rounded-full bg-[#e3efe5] px-3 py-1 text-xs font-semibold text-[#325f3f] dark:bg-[#304236] dark:text-[#d4efda]">{statusLabel[record.status]}</span>
+              {kind === "receipt" && writable && record.status !== "applied" &&
+                record.expense_id == null && record.reviewed == null && (
+                  <button type="button" className={itemAction + " text-[#a64c4c] dark:text-[#f0a5a5]"}
+                    aria-label={"Delete receipt " + record.id} title="Delete receipt"
+                    disabled={busy} onClick={() => deleteReceipt(record)}>
+                    <Trash2 size={16} aria-hidden="true" /><span>Delete</span>
+                  </button>
+                )}
+            </div>
           </li>)}</ul>}
         {history?.next_cursor && <button type="button" className={button} disabled={busy} onClick={() => void act(async () => {
           const next = await request<DocumentList>(historyPath + "&after_id=" + history.next_cursor);

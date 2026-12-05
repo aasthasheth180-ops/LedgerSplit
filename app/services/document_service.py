@@ -136,3 +136,35 @@ def expire_documents(db):
         FinancialDocument.expires_at <= func.statement_timestamp(),
         FinancialDocument.status != "expired",
     ).values(image=None, extraction=None, reviewed=None, status="expired"))
+
+
+def delete_receipt(db, group_id, user_id, document_id):
+    document = owned_document(
+        db,
+        group_id,
+        user_id,
+        document_id,
+        write=True,
+    )
+
+    if document.kind != "receipt":
+        raise HTTPException(
+            409,
+            "Only unused receipts can be deleted",
+        )
+
+    if (
+        document.status not in ("queued", "review", "failed")
+        or document.expense_id is not None
+        or document.payment_id is not None
+        or document.request_id is not None
+        or document.reference_digest is not None
+        or document.reviewed is not None
+    ):
+        raise HTTPException(
+            409,
+            "Document is linked to financial history",
+        )
+
+    db.delete(document)
+    db.commit()

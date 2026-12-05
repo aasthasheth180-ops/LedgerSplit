@@ -166,6 +166,7 @@ def test_receipt_upload_ocr_review_and_atomic_expense(client, db_session, histor
     assert list(preview.json()["shares"].values()) == ["3", "7.01"]
     applied = client.post(doc + "/apply-receipt", json=review)
     assert applied.status_code == 200
+    assert client.delete(doc).status_code == 409
     detail = client.get(doc).json()
     assert detail["reviewed"]["items"] == review["items"]
     assert {
@@ -236,6 +237,7 @@ def test_payment_evidence_cannot_confirm_and_duplicate_never_posts(client, db_se
     assert process_next(db_session, FixtureOCR(lines))
     db_session.commit()
     doc = f"{base}/documents/{uploaded.json()['id']}"
+    assert client.delete(doc).status_code == 409
     assert client.get(doc).json()["extraction"]["fields"]["amount"] == "10.00"
     review = {"amount": "10", "currency": "USD", "reference": "SYNTHETIC123", "provider": "Zelle"}
     assert "currency_mismatch" in client.post(doc + "/review-payment", json={**review, "currency": "EUR"}).json()["warnings"]
@@ -476,3 +478,66 @@ def test_partial_receipt_layout_and_low_confidence():
     low = extract_document("receipt", [RecognizedLine("TOTAL USD 4.50", 41)])
     assert "low_confidence" in low["warnings"]
     assert "missing_items" in low["warnings"]
+
+
+@pytest.mark.parametrize("status", ["queued", "review", "failed"])
+def test_delete_unused_receipt(
+    client, db_session, historical_group, as_user, status
+):
+    from uuid import UUID
+
+    data = historical_group
+    group_id = data["group_id"]
+    base = f"/groups/{group_id}/documents"
+
+    as_user(data["alice_id"])
+    initial = calculate_group_balances(db_session, group_id)
+
+    image = synthetic_image(["DELETE RECEIPT FIXTURE"])
+
+    uploaded = client.post(base + "/receipt", content=image)
+    assert uploaded.status_code == 201
+
+    document_id = uploaded.json()["id"]
+    path = f"{base}/{document_id}"
+
+    document = db_session.get(
+        FinancialDocument, UUID(document_id)
+    )
+    document.status = status
+    db_session.commit()
+
+    # Another group member cannot delete it.
+    as_user(data["bob_id"])
+    assert client.delete(path).status_code == 404
+
+    # A non-member cannot delete it.
+    as_user(data["outsider_id"])
+    assert client.delete(path).status_code == 403
+
+    # The uploader can delete the unused receipt.
+    as_user(data["alice_id"])
+    assert client.delete(path).status_code == 204
+
+    assert client.get(path).status_code == 404
+    assert client.get(path + "/image").status_code == 404
+    assert client.delete(path).status_code == 404
+
+    assert db_session.get(
+        FinancialDocument, UUID(document_id)
+    ) is None
+
+    assert all(
+        item["id"] != document_id
+        for item in client.get(base).json()["items"]
+    )
+
+    # The same image can be uploaded again.
+    replacement = client.post(base + "/receipt", content=image)
+    assert replacement.status_code == 201
+    assert replacement.json()["id"] != document_id
+
+    # Deletion must not change financial balances.
+    assert calculate_group_balances(
+        db_session, group_id
+    ) == initial

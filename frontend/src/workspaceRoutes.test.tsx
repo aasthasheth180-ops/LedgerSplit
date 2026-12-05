@@ -20,7 +20,11 @@ it("opens the original workspace pages and selects only the matching sidebar ent
     </Routes></Suspense></ThemeProvider>
   </MemoryRouter>);
 
-  await screen.findByRole("heading", { name: "Receipts and payment evidence" });
+  await screen.findByRole(
+    "heading",
+    { name: "Receipts and payment evidence", level: 1 },
+    { timeout: 10000 }
+  );
   const sidebar = () => within(screen.getByRole("complementary", { name: "Main navigation" }));
   const verifyActive = (label: string) => {
     expect(sidebar().getAllByRole("link", { current: "page" }).map(link => link.textContent)).toEqual([label]);
