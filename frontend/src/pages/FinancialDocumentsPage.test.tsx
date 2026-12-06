@@ -3,6 +3,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import FinancialDocumentsPage from "./FinancialDocumentsPage";
 import { allocateRow, type EditableReceiptItem } from "../components/ReceiptAllocationTable";
+import { deriveReceiptUnitPrice } from "../lib/receiptReview";
 import { useApi as useSyntheticApi } from "../../preview/mockApi";
 
 const { request } = vi.hoisted(() => ({ request: vi.fn() }));
@@ -29,6 +30,59 @@ beforeEach(() => {
   });
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+it("requires confirmation of suggested quantities and validates exact prices before assigning members", async () => {
+  request.mockResolvedValueOnce({
+    id: "coffee-receipt", status: "review", extraction: {
+      fields: { merchant: "STARBUCKS", total: "9.91", subtotal: "9.20", tax: "0.71", currency: "USD" },
+      items: [
+        { name: "Coffee", quantity: "", unit_price: "", line_total: "4.95" },
+        { name: "Muffins", quantity: "2", unit_price: "2.13", line_total: "4.25" },
+      ],
+      confidence: {}, warnings: ["incomplete_item_details"],
+    },
+  });
+  render(<MemoryRouter><FinancialDocumentsPage /></MemoryRouter>);
+  fireEvent.change(screen.getByLabelText("Group"), { target: { value: "1" } });
+  fireEvent.change(screen.getByLabelText("PNG or JPEG image"), {
+    target: { files: [new File(["png"], "synthetic.png", { type: "image/png" })] },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Scan Receipt" }));
+  const next = await screen.findByRole("button", { name: "Continue to Assign Members" });
+  const itemTable = within(screen.getByRole("table", { name: "Itemized receipt" }));
+  const quantity = (index: number) => itemTable.getByRole<HTMLInputElement>("textbox", { name: "Quantity for item " + index });
+  const price = (index: number) => itemTable.getByRole<HTMLInputElement>("textbox", { name: "Unit price for item " + index });
+  expect(quantity(1).value).toBe("");
+  expect(quantity(2).value).toBe("2");
+  expect(itemTable.queryByRole("button", { name: "Confirm suggested quantity 1 for item 2" })).toBeNull();
+  fireEvent.click(next);
+  expect(screen.getByRole("alert").textContent).toContain("Correct the highlighted item details");
+  fireEvent.click(itemTable.getByRole("button", { name: "Confirm suggested quantity 1 for item 1" }));
+  expect(price(1).value).toBe("4.95");
+  fireEvent.change(quantity(1), { target: { value: "2" } });
+  expect(price(1).value).toBe("");
+  expect(itemTable.getByText(/unit price cannot be derived exactly/i)).toBeTruthy();
+  fireEvent.change(quantity(1), { target: { value: "1" } });
+  expect(price(1).value).toBe("4.95");
+  fireEvent.click(next);
+  expect(itemTable.getByText(/must equal the line total/)).toBeTruthy();
+  expect(price(2).value).toBe("2.13");
+  fireEvent.change(quantity(2), { target: { value: "1" } });
+  expect(price(2).value).toBe("2.13");
+  fireEvent.change(price(2), { target: { value: "" } });
+  fireEvent.click(itemTable.getByRole("button", { name: "Use calculated unit price for item 2" }));
+  expect(price(2).value).toBe("4.25");
+  fireEvent.click(next);
+  expect(screen.getByRole("heading", { name: "Assign members" })).toBeTruthy();
+  expect(within(screen.getByLabelText("Split method")).getAllByRole("option")).toHaveLength(6);
+});
+
+it("derives only exactly representable prices, including whole yen", () => {
+  expect(deriveReceiptUnitPrice("1.5", "9.00", "USD")).toBe("6.00");
+  expect(deriveReceiptUnitPrice("2", "4.95", "USD")).toBe("");
+  expect(deriveReceiptUnitPrice("2", "101", "JPY")).toBe("");
+  expect(deriveReceiptUnitPrice("2", "100", "JPY")).toBe("50");
+});
 
 it("uploads a private receipt and previews corrected allocations", async () => {
   request.mockImplementation((path: string) => Promise.resolve(path.endsWith("/receipt-preview")

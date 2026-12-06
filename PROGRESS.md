@@ -419,3 +419,11 @@ Chromium verified a USD 70/30 split through preview, confirmation and saved rece
 SMTP remains the default and local Mailpit remains available. Brevo is an opt-in HTTPS transport using a verified sender and a server-side API key. It requests tracking opt-out, ignores redirects and reports only a generic delivery failure. Password recovery routes, tokens, rate limits and session revocation are unchanged.
 
 The email, configuration and rate-limit configuration suites passed all 180 tests using synthetic settings. Delivery tests mocked HTTP and SMTP. Database-backed recovery tests and live Brevo delivery were outside this verification. The V2 runbook documents account-side tracking setup and the remaining delivery check.
+
+## Coffee receipt acceptance correction
+
+Receipt parsing now excludes anchored payment metadata and recognizes merchant evidence in the header. A two-digit receipt year maps to 2000–2099. Dates whose day and month cannot be distinguished stay blank for manual review. The payment evidence extractor is unchanged.
+
+Receipt review suggests quantity 1 when a priced line lacks a printed quantity. The reviewer must confirm or correct it. Derived prices use integer minor units and must multiply back to the line total exactly. All six split methods retain the existing API contract, which requires valid item details even for receipt-wide methods. Server preview remains authoritative.
+
+The focused backend selection passed 12 tests, and the complete frontend suite passed 144 tests across 16 files. Synthetic Chromium passed the review, allocation, confirmation and saved-receipt flow at 1440 and 390 pixels. TypeScript and the production-compatible build passed. The hosted gate expects 23 financial document tests. Real Tesseract and database-backed deletion and reconciliation remain pending for this revision.

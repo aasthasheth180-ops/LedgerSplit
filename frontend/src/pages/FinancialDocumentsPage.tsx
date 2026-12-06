@@ -7,9 +7,12 @@ import FinancialWorkspace, { actionClass, cardClass, fieldClass, mutedClass, Wor
 
 import ReceiptAllocationTable, {
   AllocationSummary, allocateRow, isItemMode, shareItem,
-  type Allocation, type EditableReceiptItem as EditableItem, type ReceiptItem as Item, type ReceiptMode,
+  type Allocation, type EditableReceiptItem, type ReceiptItem as Item, type ReceiptMode,
 } from "../components/ReceiptAllocationTable";
 import { parseMinor } from "../lib/currency";
+import { deriveReceiptUnitPrice, receiptItemErrors } from "../lib/receiptReview";
+
+type EditableItem = EditableReceiptItem & { suggestQuantity?: boolean; derivedPrice?: boolean };
 
 type Document = {
   id: string;
@@ -17,7 +20,8 @@ type Document = {
   saved_shares?: Record<string, string>;
   reviewed?: { merchant: string; description?: string; date?: string; currency: string; total: string; tax?: string; discount?: string; tip?: string; items: Item[] } | null;
   status: "queued" | "review" | "failed" | "applied";
-  extraction: { fields: Record<string, string>; warnings: string[]; confidence: Record<string, number>; items: Item[] } | null;
+  extraction: { fields: Record<string, string>; warnings: string[]; confidence: Record<string, number>;
+    items: (Item & { quantity_unreadable?: boolean })[] } | null;
 };
 type DocumentList = { items: Document[]; next_cursor: string | null };
 type SplitPreview = {
@@ -56,10 +60,11 @@ const itemColumns = [
 ] as const;
 const itemAction = "inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-[#dce7db] px-2.5 text-sm font-semibold hover:bg-[#eef4ef] focus-visible:outline-[#4a7856] dark:border-[#35483b] dark:hover:bg-[#29372e]";
 
-function ReceiptItems({items, patch, remove}: {
+function ReceiptItems({items, patch, remove, review}: {
   items: Item[];
-  patch?: (index: number, values: Partial<Item>) => void;
+  patch?: (index: number, values: Partial<EditableItem>) => void;
   remove?: (index: number) => void;
+  review?: { errors: ReturnType<typeof receiptItemErrors>; suggestQuantity?: boolean; derivedPrice?: boolean; calculatedPrice: string }[];
 }) {
   const table = useRef<HTMLTableElement>(null);
   return <table ref={table} className="block w-full text-left text-sm xl:table xl:table-fixed">
@@ -75,7 +80,25 @@ function ReceiptItems({items, patch, remove}: {
           <span className="mb-1 block text-xs font-semibold xl:hidden">{label}</span>
           {patch ? <input aria-label={label + " for item " + (index + 1)} data-item-name={key === "name" ? index : undefined}
             className={control + " !px-2"} inputMode={key === "name" ? "text" : "decimal"} value={item[key]}
+            aria-invalid={Boolean(review?.[index].errors[key])}
+            aria-describedby={review?.[index].errors[key] ? `receipt-item-${index}-${key}` : undefined}
             onChange={event => patch(index, { [key]: event.target.value })} /> : item[key]}
+          {key === "quantity" && review?.[index].suggestQuantity && !item.quantity.trim() && !review[index].errors.line_total && <>
+            <p className={mutedClass}>No printed quantity recognized. Suggested quantity: 1.</p>
+            <button type="button" className="min-h-10 text-xs font-semibold underline"
+              aria-label={"Confirm suggested quantity 1 for item " + (index + 1)}
+              onClick={() => patch?.(index, { quantity: "1" })}>Use quantity 1</button>
+          </>}
+          {key === "unit_price" && review?.[index].derivedPrice && item.unit_price &&
+            <p className={mutedClass}>Calculated from the quantity and line total. You can edit it.</p>}
+          {key === "unit_price" && review?.[index].calculatedPrice &&
+            <button type="button" className="min-h-10 text-xs font-semibold underline"
+              aria-label={"Use calculated unit price for item " + (index + 1)}
+              onClick={() => patch?.(index, { unit_price: review[index].calculatedPrice, derivedPrice: true })}>
+              Calculate unit price
+            </button>}
+          {review?.[index].errors[key] && <p id={`receipt-item-${index}-${key}`}
+            className="mt-1 text-xs text-[#9a3d37] dark:text-[#ffc0b7]">{review[index].errors[key]}</p>}
         </td>)}
         {patch && <td className="col-span-2 xl:p-2">
           <div className="flex flex-wrap gap-1">
@@ -189,7 +212,9 @@ export default function FinancialDocumentsPage() {
     setStep(2);
     setSplitMode("Items");
     setReceiptShares({});
-    setItems(record.extraction?.items.map((item) => ({ ...item, allocations: {} })) ?? []);
+    setItems(record.extraction?.items.map(({ name, quantity, unit_price, line_total, quantity_unreadable }) => ({
+      name, quantity, unit_price, line_total, allocations: {}, suggestQuantity: !quantity && !quantity_unreadable,
+    })) ?? []);
     setPreview(undefined);
     setMatch(undefined);
   }, [saveStatus]);
@@ -260,7 +285,16 @@ export default function FinancialDocumentsPage() {
   }
 
   function patchItem(index: number, patch: Partial<EditableItem>) {
-    setItems((previous) => previous.map((item, i) => i === index ? { ...item, ...patch } : item));
+    setItems((previous) => previous.map((item, i) => {
+      if (i !== index) return item;
+      const updated = { ...item, ...patch };
+      if (patch.unit_price !== undefined) updated.derivedPrice = patch.derivedPrice ?? false;
+      if (group && (patch.quantity !== undefined || patch.line_total !== undefined) && (!updated.unit_price || updated.derivedPrice)) {
+        updated.unit_price = deriveReceiptUnitPrice(updated.quantity, updated.line_total, group.currency);
+        updated.derivedPrice = Boolean(updated.unit_price);
+      }
+      return updated;
+    }));
     setPreview(undefined);
   }
 
@@ -316,6 +350,11 @@ export default function FinancialDocumentsPage() {
   const requiresTaxEntry = kind === "receipt" && document?.extraction?.warnings.includes("ambiguous_tax");
 
   const memberList = group?.members ?? [];
+  const itemReview = group ? items.map(item => ({
+    errors: receiptItemErrors(item, group.currency), suggestQuantity: item.suggestQuantity, derivedPrice: item.derivedPrice,
+    calculatedPrice: item.unit_price.trim() ? "" : deriveReceiptUnitPrice(item.quantity, item.line_total, group.currency),
+  })) : [];
+  const itemsReady = items.length > 0 && itemReview.every(item => !Object.keys(item.errors).length);
   const itemMode = isItemMode(splitMode) ? splitMode : undefined;
   const rows = itemMode ? items.map(item => allocateRow(item, itemMode, memberList)) : [];
   const selectedShares = Object.entries(shares)
@@ -324,7 +363,7 @@ export default function FinancialDocumentsPage() {
     (splitMode === "Equal" || (splitMode === "Percent" && selectedShares.every(([, value]) => /^\d{1,3}(?:\.\d{1,2})?$/.test(value.trim())) &&
       selectedShares.reduce((sum, [, value]) => sum + parseMinor(value, "USD"), 0) === 10_000) ||
       (splitMode === "Exact" && group !== undefined && exactSharesMatch(selectedShares, fields.total, group.currency)));
-  const assignmentsReady = items.length > 0 && (itemMode ? rows.every(row => row.valid) : groupSharesReady);
+  const assignmentsReady = itemsReady && (itemMode ? rows.every(row => row.valid) : groupSharesReady);
 
   function updateAllocation(index: number, values: Allocation) {
     if (!itemMode) return;
@@ -355,8 +394,8 @@ export default function FinancialDocumentsPage() {
       shares: itemMode ? [] : selectedShares.map(([user_id, value]) => ({ user_id: Number(user_id), value })),
       ...Object.fromEntries(totals.map((name) => [name, fields[name] || (["tip", "discount"].includes(name) ? "0" : "")])),
       tax: fields.tax?.trim() || (requiresTaxEntry ? "" : "0"),
-      items: items.map(({ allocations: _allocations, ...item }, index) => ({
-        ...item, assignments: Object.entries(rows[index]?.quantities ?? {})
+      items: items.map(({ name, quantity, unit_price, line_total }, index) => ({
+        name, quantity, unit_price, line_total, assignments: Object.entries(rows[index]?.quantities ?? {})
           .map(([user_id, quantity]) => ({ user_id: Number(user_id), quantity })),
       })),
     };
@@ -673,7 +712,7 @@ export default function FinancialDocumentsPage() {
               </div>
               <section className={panel}>
                 <h3 className="text-lg font-bold">Itemized receipt</h3>
-                <ReceiptItems items={items} patch={patchItem} remove={index => {
+                <ReceiptItems items={items} patch={patchItem} review={itemReview} remove={index => {
                   setItems(previous => previous.filter((_, position) => position !== index));
                   setPreview(undefined);
                 }} />
@@ -686,8 +725,16 @@ export default function FinancialDocumentsPage() {
                   setError("Enter the receipt currency before assigning members.");
                   return;
                 }
+                if (fields.currency !== group.currency) {
+                  setError("The receipt currency must match the group currency.");
+                  return;
+                }
                 if (requiresTaxEntry && !fields.tax?.trim()) {
                   setError("Enter the receipt tax before assigning members.");
+                  return;
+                }
+                if (!itemsReady) {
+                  setError("Correct the highlighted item details before assigning members.");
                   return;
                 }
                 setError("");

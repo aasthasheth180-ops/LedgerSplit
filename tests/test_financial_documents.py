@@ -135,6 +135,45 @@ def receipt_from_lines(*lines):
     return extract_document("receipt", [RecognizedLine(line, 96) for line in ("MARKET", *lines)])
 
 
+def test_starbucks_receipt_ocr_excludes_card_tender():
+    lines = [
+        "STARBUCKS", "09/27/26", "Grande Iced Coffee 4.95", "Blueberry Muffin 4.25",
+        "Subtotal 9.20", "Tax 7.75% 0.71", "Total 9.91",
+        "Visa 9.91", "Card #: **** **** **** 0000", "Auth #: 000000",
+    ]
+    recognized = FixtureOCR(lines).recognize(synthetic_image(lines))
+    result = extract_document("receipt", recognized)
+    diagnostic = f"Recognized synthetic lines: {recognized!r}; warnings: {result['warnings']}"
+    assert result["fields"] == {
+        "merchant": "STARBUCKS", "date": "2026-09-27", "subtotal": "9.20", "tax": "0.71", "total": "9.91",
+    }, diagnostic
+    assert [(item["name"].casefold(), item["quantity"], item["unit_price"], item["line_total"])
+            for item in result["items"]] == [
+        ("grande iced coffee", "", "", "4.95"), ("blueberry muffin", "", "", "4.25"),
+    ], diagnostic
+    assert "incomplete_item_details" in result["warnings"]
+    assert "item_subtotal_discrepancy" not in result["warnings"]
+
+
+def test_receipt_headers_dates_and_payment_labels_use_context():
+    lines = [
+        "", "CUSTOMER COPY", "MIXED SHOP", "27/09/26", "Visa Gift Card 4.00", "Tender Chicken 6.00",
+        "Authentic Bread 10.00", "TOTAL USD 20.00", "Mastercard 20.00", "American Express 20.00",
+        "Discover 20.00", "Debit 20.00", "Credit 20.00", "Cash 20.00", "Tender 20.00",
+        "Change due 0.00", "Authorization code: DEMO", "Card number: XXXX 0000",
+    ]
+    result = extract_document("receipt", [RecognizedLine(line, 96) for line in lines])
+    assert result["fields"]["merchant"] == "MIXED SHOP"
+    assert result["fields"]["date"] == "2026-09-27"
+    assert [item["name"] for item in result["items"]] == ["Visa Gift Card", "Tender Chicken", "Authentic Bread"]
+    ambiguous = extract_document("receipt", [RecognizedLine(line, 96) for line in [
+        "SALES RECEIPT", "01/02/26", "Coffee 4.00", "TOTAL EUR 4.00",
+    ]])
+    assert "date" not in ambiguous["fields"] and "merchant" not in ambiguous["fields"]
+    assert {"ambiguous_date", "missing_merchant"} <= set(ambiguous["warnings"])
+    assert receipt_from_lines("12/31/99")["fields"]["date"] == "2099-12-31"
+
+
 def test_receipt_layouts_preserve_numeric_product_names():
     for header, line, name, quantity, price in [
         ("Item Quantity Unit Price Amount", "Model 2 2 4.00 8.00", "Model 2", "2", "4.00"),

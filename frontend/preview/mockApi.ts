@@ -3,6 +3,7 @@ import { minorToDecimal, parseMinor } from "../src/lib/currency";
 const group = { id: 1, name: "Weekend workshop", currency: "USD" };
 const mapleGroup = { id: 2, name: "Maple Market demo", currency: "USD" };
 const largeGroup = { id: 3, name: "Large receipt demo", currency: "USD" };
+const coffeeGroup = { id: 4, name: "Coffee receipt demo", currency: "USD" };
 const mapleItems = [
   ["Milk", "2", "4.00", "8.00"], ["Bread", "2", "3.00", "6.00"],
   ["Eggs", "1", "6.00", "6.00"], ["Rice", "1", "20.00", "20.00"],
@@ -23,6 +24,17 @@ const reviewed = {
     fields: { merchant: "Sample Market", currency: "USD", subtotal: "24.00", tax: "1.80", total: "25.80" },
     items: [{ name: "Workshop supplies", quantity: "2", unit_price: "12.00", line_total: "24.00" }],
     confidence: { merchant: 94 }, warnings: [],
+  },
+};
+const coffeeReceipt = {
+  ...reviewed,
+  extraction: {
+    fields: { merchant: "STARBUCKS", date: "2026-09-27", subtotal: "9.20", tax: "0.71", total: "9.91" },
+    items: [
+      { name: "Grande Iced Coffee", quantity: "", unit_price: "", line_total: "4.95" },
+      { name: "Blueberry Muffin", quantity: "", unit_price: "", line_total: "4.25" },
+    ],
+    confidence: { merchant: 96, date: 95 }, warnings: ["incomplete_item_details", "missing_currency"],
   },
 };
 
@@ -86,12 +98,12 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
         ...mapleItems.map(item => ({ ...item, name: item.name + " (3)" }))] : mapleItems,
       confidence: { merchant: 98 }, warnings: [],
     },
-  } : reviewed;
+  } : groupId === "4" ? coffeeReceipt : reviewed;
   let result: unknown;
   if (path === "/users/me") result = { id: 1, full_name: "Sample Member" };
   else if (path === "/users/me/preferences") result = { preferred_currency: "USD" };
   else if (path === "/notifications") result = { unread_count: 0, items: [] };
-  else if (path === "/groups") result = [group, mapleGroup, largeGroup];
+  else if (path === "/groups") result = [group, mapleGroup, largeGroup, coffeeGroup];
   else if (path.endsWith("/members")) result = members;
   else if (path.includes("/financial-audit?")) result = [
     { id: 1, operation: "expense.created", entity_kind: "expense", entity_id: 8, occurred_at: "2026-11-28T14:00:00Z", after: { amount: "25.80", description: "Workshop supplies" } },

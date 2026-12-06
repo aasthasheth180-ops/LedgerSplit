@@ -43,6 +43,30 @@ FIELD_LINE = re.compile(
     r"sales\s+tax|tax|GST|PST|HST|VAT|discount|tip|gratuity)\b"
     r"(?:\s+\(?\d+(?:[.,]\d+)?\s*%\)?)?\s*:?\s*(?P<value>.+)", re.I,
 )
+RECEIPT_DATE = re.compile(
+    r"^(?:(?:purchase\s+)?date\s*:?\s*)?"
+    r"(?P<date>\d{4}-\d{2}-\d{2}|\d{1,2}(?P<sep>[/.-])\d{1,2}(?P=sep)(?:\d{4}|\d{2}))\b",
+    re.I,
+)
+PAYMENT_METHOD = r"(?:visa|master\s*card|american\s+express|amex|discover|debit|credit|cash)(?:\s+(?:debit|credit|card))?"
+PAYMENT_AMOUNT = re.compile(rf"{PAYMENT_METHOD}(?:\s*:\s*|\s+){MONEY_TOKEN}", re.I)
+TENDER_AMOUNT = re.compile(
+    rf"(?:tender(?:ed)?|(?:cash\s+)?change\s+due|cash\s+tendered)(?:\s*:\s*|\s+){MONEY_TOKEN}", re.I,
+)
+PAYMENT_REFERENCE = re.compile(
+    r"(?:card\s*(?:\#|no\.?\b|number\b)\s*:?|"
+    r"auth(?:orization)?\s*(?:\#\s*:?|:|\s+(?:no\.?|number|code)\s*:?)|"
+    r"(?:transaction\s+)?approval\s+code\b\s*:?)\s*[\w*#-]+(?:\s+[\w*#-]+)*", re.I,
+)
+PAYMENT_LABEL = re.compile(rf"payment(?:\s+method)?\s*:\s*{PAYMENT_METHOD}(?:\s+{MONEY_TOKEN})?", re.I)
+AUTH_NUMBER = re.compile(r"auth(?:orization)?\s+\d{3,}", re.I)
+MASKED_CARD = re.compile(r"(?:[*xX•]{2,}[ -]*)+\d{4}")
+RECEIPT_TITLE = re.compile(
+    r"(?:sales\s+|tax\s+)?receipt|(?:customer|merchant)\s+copy|welcome|thank\s+you|"
+    r"(?:receipt|order|transaction|terminal|register|invoice|check|table)\s*(?:[#:]\s*|no\.?\s*)?\d+", re.I,
+)
+MERCHANT_HEADER = re.compile(r"[^\W\d_][\w .&'’/()!-]{1,119}", re.UNICODE)
+MERCHANT_LABEL = re.compile(r"(?:merchant|store)\s*:\s*(.+)", re.I)
 
 
 def _receipt_amount(raw, currency, warnings):
@@ -74,25 +98,25 @@ def _receipt_amount(raw, currency, warnings):
     return value
 
 
-def _receipt_date(text, warnings):
-    iso = re.search(r"\b\d{4}-\d{2}-\d{2}\b", text)
-    if iso:
+def _receipt_date(raw, warnings):
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw):
         try:
-            return date.fromisoformat(iso[0]).isoformat()
+            return date.fromisoformat(raw).isoformat()
         except ValueError:
             warnings.add("invalid_date")
             return None
-    numeric = re.search(r"\b(\d{1,2})([/.-])(\d{1,2})\2(\d{4}|\d{2})\b", text)
-    if numeric:
-        first, second, year = map(int, (numeric[1], numeric[3], numeric[4]))
-        if len(numeric[4]) != 4 or (first <= 12 and second <= 12):
-            warnings.add("ambiguous_date")
-        else:
-            day, month = (first, second) if first > 12 else (second, first)
-            try:
-                return date(year, month, day).isoformat()
-            except ValueError:
-                warnings.add("invalid_date")
+    first, second, year_text = re.split(r"[/.-]", raw)
+    first, second, year = int(first), int(second), int(year_text)
+    if 1 <= first <= 12 and 1 <= second <= 12 and first != second:
+        warnings.add("ambiguous_date")
+        return None
+    # A two-digit receipt year is always in 2000–2099. Historic years need manual correction.
+    year = year + 2000 if len(year_text) == 2 else year
+    day, month = (first, second) if first > 12 else (second, first)
+    try:
+        return date(year, month, day).isoformat()
+    except ValueError:
+        warnings.add("invalid_date")
     return None
 
 
@@ -130,6 +154,7 @@ def _receipt_item(match, confidence, currency, warnings):
         "name": row["name"][:120], "quantity": str(qty) if qty is not None else "",
         "unit_price": format(unit, "f") if unit is not None else "",
         "line_total": format(total, "f") if total is not None else "", "confidence": confidence,
+        **({"quantity_unreadable": True} if raw_quantity and qty is None else {}),
     }
 
 
@@ -138,16 +163,30 @@ def _extract_receipt(lines, fields, confidence, warnings, assign):
     item_rows = []
     field_rows = []
     currency_marks = []
+    dates = {}
+    header_open = True
+    payment_section = False
     for index, line in enumerate(lines):
         text = line.text.strip()
-        if extracted_date := _receipt_date(text, warnings):
-            assign("date", extracted_date, line.confidence)
+        date_line = RECEIPT_DATE.match(text)
+        if date_line:
+            if extracted_date := _receipt_date(date_line["date"], warnings):
+                dates[extracted_date] = line.confidence
+            continue
+        if (PAYMENT_REFERENCE.fullmatch(text) or MASKED_CARD.fullmatch(text)
+                or TENDER_AMOUNT.fullmatch(text) or PAYMENT_LABEL.fullmatch(text) or AUTH_NUMBER.fullmatch(text)):
+            payment_section = True
+            header_open = False
+            continue
+        if payment_section and (PAYMENT_AMOUNT.fullmatch(text) or re.fullmatch(PAYMENT_METHOD, text, re.I)):
+            continue
         declared_currency = re.fullmatch(rf"(?:currency\s*:\s*)?({CURRENCY_MARK})", text, re.I)
         if declared_currency:
             currency_marks.append((declared_currency[1].upper(), line.confidence))
             continue
         header = ITEM_HEADER.fullmatch(text)
         if header:
+            header_open = False
             if header["leading"]:
                 layout = "leading"
             elif header["trailing"]:
@@ -157,7 +196,10 @@ def _extract_receipt(lines, fields, confidence, warnings, assign):
             continue
         field_line = FIELD_LINE.fullmatch(text)
         if field_line and MONEY_PATTERN.fullmatch(field_line["value"]):
-            field_rows.append((field_line["label"].casefold(), field_line["value"], line.confidence))
+            label = field_line["label"].casefold()
+            field_rows.append((label, field_line["value"], line.confidence))
+            header_open = False
+            payment_section |= label == "total" or bool(re.fullmatch(r"grand\s+total", label))
             continue
         item = ITEM_PATTERNS["explicit"].fullmatch(text)
         if item is None:
@@ -179,8 +221,19 @@ def _extract_receipt(lines, fields, confidence, warnings, assign):
                 break
         if item is not None and re.search(r"[^\W\d_]", item["name"]):
             item_rows.append((item, line.confidence))
-        elif index == 0 and text and re.search(r"[^\W\d_]", text):
-            assign("merchant", text[:120], line.confidence)
+            header_open = False
+        elif (header_open and index < 6 and "merchant" not in fields
+              and not RECEIPT_TITLE.fullmatch(text) and not re.fullmatch(PAYMENT_METHOD, text, re.I)):
+            labeled = MERCHANT_LABEL.fullmatch(text)
+            candidate = labeled[1].strip() if labeled else text
+            if MERCHANT_HEADER.fullmatch(candidate):
+                assign("merchant", candidate, line.confidence)
+
+    if len(dates) > 1:
+        warnings.add("ambiguous_date")
+    if len(dates) == 1 and "ambiguous_date" not in warnings:
+        receipt_date, score = next(iter(dates.items()))
+        assign("date", receipt_date, score)
 
     money_values = [(raw, score) for _, raw, score in field_rows]
     money_values.extend((raw, score) for match, score in item_rows
