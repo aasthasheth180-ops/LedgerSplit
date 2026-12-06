@@ -169,7 +169,8 @@ def test_document_layout_samples(lines, currency, total, expected_items, blur):
         if re.fullmatch(r"\d+\.\d{2}", amount):
             draw.text((45, y), label, font=font, fill=30)
             amount_x = max(380 + index % 2 * 30, 80 + int(draw.textlength(label, font=font)))
-            draw.text((amount_x, y), amount, font=font, fill=30)
+            # Keep decimal points legible across OCR engine versions.
+            draw.text((amount_x, y), amount, font=font, fill=30, stroke_width=1, stroke_fill=30)
         else:
             draw.text((45, y), line, font=font, fill=30)
     data = BytesIO()
@@ -206,7 +207,12 @@ def test_non_itemized_document_creates_one_expense_without_synthetic_items(clien
         assert {key: Decimal(value) for key, value in response.json()["shares"].items()} == dict(zip(
             (str(data["alice_id"]), str(data["bob_id"])), map(Decimal, expected), strict=True,
         ))
-    assert client.post(doc + "/receipt-preview", json={**draft, "subtotal": "38.00"}).status_code == 422
+    inconsistent = {**draft, "subtotal": "38.00"}
+    assert client.post(doc + "/receipt-preview", json=inconsistent).status_code == 422
+    expenses_before = {item["id"] for item in client.get(f"/groups/{data['group_id']}/expenses").json()}
+    assert client.post(doc + "/apply-receipt", json=inconsistent).status_code == 422
+    assert client.get(doc).json()["status"] == "review"
+    assert {item["id"] for item in client.get(f"/groups/{data['group_id']}/expenses").json()} == expenses_before
     result = client.post(doc + "/apply-receipt", json=draft)
     assert result.status_code == 200
     assert client.post(doc + "/apply-receipt", json=draft).json() == result.json()
