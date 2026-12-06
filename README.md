@@ -94,6 +94,10 @@ The product screens below use checked-in demo imagery or synthetic preview data.
 
 The readiness link checks the configured API dependencies. It does not exercise authenticated transactions, OCR, email delivery, or dedicated workers. The free-tier profile has cold-start and proxy payload constraints. The full Kafka, worker and observability topology is provided by Compose and Kubernetes. [V2 cloud deployment runbook](docs/V2_CLOUD_DEPLOYMENT.md)
 
+### Current public deployment status — December 6, 2026
+
+The Render backend for source commit [`2928696`](https://github.com/aasthasheth180-ops/LedgerSplit/commit/2928696) was confirmed Live, and the Vercel production deployment completed successfully. The public application is available at [ledgersplit-v2.vercel.app](https://ledgersplit-v2.vercel.app/); backend readiness returned HTTP 200 with status `ready`. The owner reports that public functional acceptance passed. These checks do not remove free-tier cold-start limitations or establish production-scale availability.
+
 ```mermaid
 flowchart LR
   Browser[Browser] --> Vercel[Vercel static Vite app]
@@ -346,35 +350,32 @@ These exercises demonstrate recovery for the tested fixtures and environments. [
 
 ## Automated testing, CI/CD and container security
 
-Latest verified source checkpoint: [`2729637`](https://github.com/aasthasheth180-ops/LedgerSplit/commit/272963787897c1db6871e3e1cb62119375a7c54a) on `feature/ledgersplit-v2`.
+Latest verified source checkpoint: [`2928696`](https://github.com/aasthasheth180-ops/LedgerSplit/commit/2928696) on `feature/ledgersplit-v2`, verified December 6, 2026.
 
-LedgerSplit CI, LedgerSplit Alpine Verification, and Secret Security Scan all completed successfully for this commit.
+LedgerSplit CI, LedgerSplit Alpine Verification, and Secret Security Scan completed successfully for this source checkpoint.
 
 | Check | Verified result and scope |
 | --- | --- |
-| Backend regression | **945 passed**, 2 warnings, zero failures or skips. Hosted services include isolated PostgreSQL, Redis DB 15, Kafka and Tesseract. Both migration paths passed. [Main CI](https://github.com/aasthasheth180-ops/LedgerSplit/actions/runs/47591004418) |
-| Frontend regression | **144 passed** across 16 files. The hosted frontend job also passed lint, dependency audit and build. [Frontend job](https://github.com/aasthasheth180-ops/LedgerSplit/actions/runs/47591004418/job/145897118040) |
-| Alpine runtime | **945 passed**, 2 warnings, zero failures or skips. At commit `2729637`, the hosted financial-document gate covered **23 tests** with real Tesseract. The current working-tree suite has expanded to 28 collected cases; its updated 28-test gate has not yet had a hosted run. The candidate image passed its Trivy high/critical gate. [Alpine verification](https://github.com/aasthasheth180-ops/LedgerSplit/actions/runs/47591004410) |
-| Secret scanning | Gitleaks passed on the same source checkpoint. [Secret scan](https://github.com/aasthasheth180-ops/LedgerSplit/actions/runs/47591004467) |
-| Kubernetes, browser and monitoring | Migration gating, policy enforcement, worker and database recovery, and Prometheus, Grafana and Jaeger checks passed. All **5** hosted Playwright tests passed, including desktop and mobile flows. [Kubernetes job](https://github.com/aasthasheth180-ops/LedgerSplit/actions/runs/47591004418/job/145897118224) |
-| Hosted load measurement | The three-user, 45-second Locust run recorded **76 requests**, **0 failures**, **1.70 requests/s**, and p50/p95/p99 of **11/200/210 ms** in the final console summary. The periodic CSV recorded 75 requests and 0 failures. This short synthetic sample does not establish production capacity. [Load job log](https://github.com/aasthasheth180-ops/LedgerSplit/actions/runs/47591004418/job/145897118224) |
-| Combined image and manifest scan | The Trivy gate passed with **0 high** and **0 critical** findings in the scanned backend and frontend images and Kubernetes manifests. [Security job log](https://github.com/aasthasheth180-ops/LedgerSplit/actions/runs/47591004418/job/145897118224) |
+| Backend regression | **950 passed**, 2 warnings, zero failures or skips. [Backend job](https://github.com/aasthasheth180-ops/LedgerSplit/actions/runs/47683628806/job/146191213001) |
+| Frontend regression | **156 passed** across 16 test files. [Frontend job](https://github.com/aasthasheth180-ops/LedgerSplit/actions/runs/47683628806/job/146191212660) |
+| Alpine backend and real OCR | **950 backend tests passed**, 2 warnings, zero failures or skips. The financial-document OCR gate passed **28 tests** with zero failures, errors or skips using real Tesseract. [Alpine verification](https://github.com/aasthasheth180-ops/LedgerSplit/actions/runs/47704290995) |
+| Hosted Playwright | **5 passed**. [Main CI](https://github.com/aasthasheth180-ops/LedgerSplit/actions/runs/47683628806) |
+| Kubernetes CI | Passed. [Kubernetes job](https://github.com/aasthasheth180-ops/LedgerSplit/actions/runs/47683628806/job/146191213039) |
+| Secret security scan | Passed. [Secret Security Scan](https://github.com/aasthasheth180-ops/LedgerSplit/actions/runs/47683628652) |
+| Alpine container security gate | Passed. [Alpine verification](https://github.com/aasthasheth180-ops/LedgerSplit/actions/runs/47704290995) |
 
-GitHub Actions uses isolated synthetic services and disposable runners. It builds and checks Git-addressed images, runs browser journeys, scans dependencies and container manifests, and publishes limited-retention reports. The Alpine image includes Tesseract, and scan results remain specific to the built image and advisory data available at scan time. The workflows have no production release step. [CI definitions](.github/workflows/) · [Container security evidence](docs/SECURITY.md)
+The [main CI run](https://github.com/aasthasheth180-ops/LedgerSplit/actions/runs/47683628806) passed. GitHub Actions uses isolated synthetic services and disposable runners. Results apply to the stated source checkpoint and the images and advisory data evaluated by those runs; they are not a production capacity or security certification. [CI definitions](.github/workflows/) · [Container security evidence](docs/SECURITY.md)
 
-### Latest local focused checkpoint
+### Historical local focused checkpoint
 
-The latest local receipt and allocation checkpoint is separate from the hosted full regression above:
+The following local receipt and allocation checks are historical focused evidence, separate from the hosted full regressions above. They are not additional tests to add to or count alongside the hosted totals:
 
 - **42 focused backend tests passed** with isolated PostgreSQL and real Tesseract. This is a focused selection, not the complete backend regression count.
 - **156 frontend tests passed**; TypeScript and the production-compatible build passed.
 - One database-backed Chromium journey passed for receipt review and payment evidence.
 - Four synthetic long-receipt Chromium preview checks exercised the last-member allocation on item 32 across desktop/mobile widths and four/eight-member layouts.
-- The owner reports **15/15 manual functional acceptance checks passed**. Manual acceptance is distinct from automated test counts.
 
-The local changes at this checkpoint were not included in the hosted CI commit above. The hosted counts are kept tied to the exact Git SHA and successful workflow runs.
-
-The current financial-document test file collects **28 cases**. The previously hosted workflow at `2729637` enforced **23**; five cases have since been added locally. The changed workflow now requires all 28, but that expanded gate still needs a hosted run before it can be reported as hosted-passing.
+The owner reports that **15/15 public manual functional acceptance checks passed**. Manual acceptance is distinct from automated test counts.
 
 ## Verified performance engineering results
 
