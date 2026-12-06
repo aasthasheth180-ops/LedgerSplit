@@ -137,6 +137,10 @@ def test_void_expense_recalculates_balances(
     assert get_group_expenses(
         db_session, gid, owner
     ) == []
+    (historical, splits), = get_group_expenses(db_session, gid, owner, include_voided=True)
+    assert historical.id == eid
+    assert historical.voided_at is not None
+    assert sum(split.amount_owed for split in splits) == historical.amount
 
     with pytest.raises(HTTPException) as exc:
         get_expense_details(

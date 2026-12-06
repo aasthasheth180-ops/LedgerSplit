@@ -39,13 +39,14 @@ ITEM_HEADER = re.compile(
     r"\s+(?:line total|total price|amount|total)", re.I,
 )
 FIELD_LINE = re.compile(
-    r"(?P<label>sub\s*total|grand\s+total|(?:total|combined)\s+tax|tax\s+total|total|"
-    r"sales\s+tax|tax|GST|PST|HST|VAT|discount|tip|gratuity)\b"
+    r"(?P<label>sub\s*total|grand\s+total|invoice\s+total|total\s+due|amount\s+(?:due|payable)|balance\s+due|"
+    r"(?:total|combined)\s+tax|tax\s+total|total|sales\s+tax|tax|GST|PST|HST|VAT|discount|tip|gratuity)\b"
     r"(?:\s+\(?\d+(?:[.,]\d+)?\s*%\)?)?\s*:?\s*(?P<value>.+)", re.I,
 )
 RECEIPT_DATE = re.compile(
-    r"^(?:(?:purchase\s+)?date\s*:?\s*)?"
-    r"(?P<date>\d{4}-\d{2}-\d{2}|\d{1,2}(?P<sep>[/.-])\d{1,2}(?P=sep)(?:\d{4}|\d{2}))\b",
+    r"^(?:(?:purchase\s+|invoice\s+|transaction\s+|receipt\s+)?date\s*:?\s*)?"
+    r"(?P<date>\d{4}(?P<iso_sep>[-/])\d{2}(?P=iso_sep)\d{2}|"
+    r"\d{1,2}(?P<sep>[/.-])\d{1,2}(?P=sep)(?:\d{4}|\d{2}))\b",
     re.I,
 )
 PAYMENT_METHOD = r"(?:visa|master\s*card|american\s+express|amex|discover|debit|credit|cash)(?:\s+(?:debit|credit|card))?"
@@ -62,11 +63,54 @@ PAYMENT_LABEL = re.compile(rf"payment(?:\s+method)?\s*:\s*{PAYMENT_METHOD}(?:\s+
 AUTH_NUMBER = re.compile(r"auth(?:orization)?\s+\d{3,}", re.I)
 MASKED_CARD = re.compile(r"(?:[*xX•]{2,}[ -]*)+\d{4}")
 RECEIPT_TITLE = re.compile(
-    r"(?:sales\s+|tax\s+)?receipt|(?:customer|merchant)\s+copy|welcome|thank\s+you|"
+    r"(?:sales\s+|tax\s+)?(?:receipt|invoice)|(?:utility\s+)?bill|statement|"
+    r"(?:customer|merchant)\s+copy|welcome|thank\s+you|"
     r"(?:receipt|order|transaction|terminal|register|invoice|check|table)\s*(?:[#:]\s*|no\.?\s*)?\d+", re.I,
 )
 MERCHANT_HEADER = re.compile(r"[^\W\d_][\w .&'’/()!-]{1,119}", re.UNICODE)
 MERCHANT_LABEL = re.compile(r"(?:merchant|store)\s*:\s*(.+)", re.I)
+DOCUMENT_REFERENCE = re.compile(
+    r"(?:account|invoice|statement|reservation|folio|booking|order)\s*(?:#|number|no\.?|:)\s*[\w -]+", re.I,
+)
+TOTAL_LABELS = {"grand total", "invoice total", "total due", "amount due", "amount payable", "balance due", "total"}
+
+
+def _spatial_rows(lines):
+    """Combine split OCR cells only when a single label aligns with right-hand numeric cells."""
+    bounds = {
+        index: (
+            min(word.left for word in line.words),
+            max(word.left + word.width for word in line.words),
+            min(word.top for word in line.words),
+            max(word.top + word.height for word in line.words),
+        )
+        for index, line in enumerate(lines) if line.words
+    }
+    matches = {}
+    for index, (left, _, top, bottom) in bounds.items():
+        if not (MONEY_PATTERN.fullmatch(lines[index].text)
+                or all(MONEY_PATTERN.fullmatch(word.text) for word in lines[index].words)):
+            continue
+        candidates = [
+            label for label, (_, right, y1, y2) in bounds.items()
+            if right <= left and max(0, min(y2, bottom) - max(y1, top)) * 2 >= min(y2 - y1, bottom - top)
+            and y2 > y1 and bottom > top
+            and re.search(r"[^\W\d_]", lines[label].text)
+            and not MONEY_PATTERN.fullmatch(lines[label].text)
+            and not re.search(r"[.,]\d{2}\s*$", lines[label].text)
+            and not PAYMENT_REFERENCE.fullmatch(lines[label].text)
+        ]
+        if len(candidates) == 1:
+            matches.setdefault(candidates[0], []).append(index)
+    consumed = {index for group in matches.values() for index in group}
+    for index, line in enumerate(lines):
+        if index in consumed:
+            continue
+        if index not in matches:
+            yield line
+            continue
+        parts = [line, *(lines[cell] for cell in sorted(matches[index], key=lambda cell: bounds[cell][0]))]
+        yield RecognizedLine(" ".join(part.text for part in parts)[:500], min(part.confidence for part in parts))
 
 
 def _receipt_amount(raw, currency, warnings):
@@ -99,9 +143,9 @@ def _receipt_amount(raw, currency, warnings):
 
 
 def _receipt_date(raw, warnings):
-    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw):
+    if re.fullmatch(r"\d{4}[-/]\d{2}[-/]\d{2}", raw):
         try:
-            return date.fromisoformat(raw).isoformat()
+            return date.fromisoformat(raw.replace("/", "-")).isoformat()
         except ValueError:
             warnings.add("invalid_date")
             return None
@@ -124,6 +168,7 @@ def _receipt_item(match, confidence, currency, warnings):
     row = match.groupdict()
     total = _receipt_amount(row["total"], currency, warnings)
     unit = _receipt_amount(row["unit"], currency, warnings) if row.get("unit") else None
+    inferred_price = False
     raw_quantity = row.get("qty")
     qty = None
     if raw_quantity and re.search(r",\d{3}$", raw_quantity):
@@ -144,6 +189,7 @@ def _receipt_item(match, confidence, currency, warnings):
         candidate = (total / qty).quantize(scale)
         if candidate * qty == total and candidate < 10**10:
             unit = candidate
+            inferred_price = True
         else:
             warnings.add("inexact_item_unit_price")
     if qty is not None and unit is not None and total is not None and qty * unit != total:
@@ -155,6 +201,7 @@ def _receipt_item(match, confidence, currency, warnings):
         "unit_price": format(unit, "f") if unit is not None else "",
         "line_total": format(total, "f") if total is not None else "", "confidence": confidence,
         **({"quantity_unreadable": True} if raw_quantity and qty is None else {}),
+        **({"inferred_unit_price": True} if inferred_price else {}),
     }
 
 
@@ -166,12 +213,14 @@ def _extract_receipt(lines, fields, confidence, warnings, assign):
     dates = {}
     header_open = True
     payment_section = False
-    for index, line in enumerate(lines):
+    for index, line in enumerate(_spatial_rows(lines)):
         text = line.text.strip()
         date_line = RECEIPT_DATE.match(text)
         if date_line:
             if extracted_date := _receipt_date(date_line["date"], warnings):
                 dates[extracted_date] = line.confidence
+            continue
+        if DOCUMENT_REFERENCE.fullmatch(text) or re.match(r"^due\s+date\b", text, re.I):
             continue
         if (PAYMENT_REFERENCE.fullmatch(text) or MASKED_CARD.fullmatch(text)
                 or TENDER_AMOUNT.fullmatch(text) or PAYMENT_LABEL.fullmatch(text) or AUTH_NUMBER.fullmatch(text)):
@@ -199,7 +248,7 @@ def _extract_receipt(lines, fields, confidence, warnings, assign):
             label = field_line["label"].casefold()
             field_rows.append((label, field_line["value"], line.confidence))
             header_open = False
-            payment_section |= label == "total" or bool(re.fullmatch(r"grand\s+total", label))
+            payment_section |= " ".join(label.split()) in TOTAL_LABELS
             continue
         item = ITEM_PATTERNS["explicit"].fullmatch(text)
         if item is None:
@@ -273,8 +322,13 @@ def _extract_receipt(lines, fields, confidence, warnings, assign):
         if label in {"tax", "total tax", "combined tax", "tax total", "sales tax", "gst", "pst", "hst", "vat"}:
             tax_rows.append((label, value, score))
             continue
-        key = {"sub total": "subtotal", "grand total": "total", "gratuity": "tip"}.get(label, label)
+        key = "total" if label in TOTAL_LABELS else {"sub total": "subtotal", "gratuity": "tip"}.get(label, label)
+        if key in fields and Decimal(fields[key]) == value:
+            continue
         assign(key, format(value, "f"), score)
+    if "ambiguous_total" in warnings:
+        fields.pop("total", None)
+        confidence.pop("total", None)
     _assign_receipt_tax(tax_rows, assign, warnings)
     return [_receipt_item(match, score, currency, warnings) for match, score in item_rows]
 

@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import subprocess
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
@@ -8,7 +9,7 @@ from io import BytesIO
 from uuid import uuid4
 
 import pytest
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 from sqlalchemy import select
 
 from app.financial_event_worker import publish
@@ -20,7 +21,7 @@ from app.models.payment import Payment
 from app.models.user import User
 from app.services.document_extraction import extract_document
 from app.services.document_image import InvalidDocumentImage, normalize_image
-from app.services.document_ocr import OCRFailure, RecognizedLine, TesseractOCR
+from app.services.document_ocr import OCRFailure, RecognizedLine, RecognizedWord, TesseractOCR
 from app.services.document_service import expire_documents, process_next
 from app.services.financial_delivery_service import consume_event
 from app.services.financial_event_service import FinancialEvent
@@ -62,7 +63,9 @@ class FixtureOCR:
                  "print(json.dumps([asdict(x) for x in TesseractOCR().recognize(sys.stdin.buffer.read())]))"],
                 input=image, capture_output=True, check=True, timeout=30,
             )
-            return [RecognizedLine(**line) for line in json.loads(result.stdout)]
+            return [RecognizedLine(line["text"], line["confidence"],
+                                   tuple(RecognizedWord(**word) for word in line.get("words", [])))
+                    for line in json.loads(result.stdout)]
         return [RecognizedLine(line, 98) for line in self.lines]
 
 
@@ -107,7 +110,7 @@ def test_quantity_price_columns_extract_only_explicit_values():
 def test_maple_market_receipt_ocr():
     lines = [
         "MAPLE MARKET", "ITEM QTY AMOUNT", "Milk 2 8.00", "Bread 2 6.00",
-        "Eggs 1 6.00", "Rice 1 20.00", "Vegetables 1 16.00", "Chicken 2 24.00",
+        "Eggs    1    6.00", "Rice 1 20.00", "Vegetables 1 16.00", "Chicken 2 24.00",
         "Fruit 1 12.00", "Juice 2 8.00", "SUBTOTAL 100.00",
         # Use a delimited label to help OCR separate the short tax row from adjacent totals.
         "SALES TAX: 0.00", "TOTAL USD 100.00",
@@ -133,6 +136,83 @@ def test_maple_market_receipt_ocr():
 
 def receipt_from_lines(*lines):
     return extract_document("receipt", [RecognizedLine(line, 96) for line in ("MARKET", *lines)])
+
+
+def test_spatial_receipt_rejoins_aligned_amounts_only():
+    def cell(text, left, top):
+        return RecognizedLine(text, 91, (RecognizedWord(text, 91, left, top, 65, 20),))
+
+    result = extract_document("receipt", [
+        cell("Corner Kitchen", 10, 5), cell("Noodle bowl", 10, 50), cell("9.50", 350, 51),
+        cell("Total", 10, 90), cell("USD 9.50", 350, 91), cell("777.00", 350, 130),
+    ])
+    assert result["fields"]["total"] == "9.50"
+    assert [(row["name"], row["line_total"]) for row in result["items"]] == [("Noodle bowl", "9.50")]
+
+
+@pytest.mark.parametrize(("lines", "currency", "total", "expected_items", "blur"), [
+    (["UTILITY BILL", "NORTH RIVER ENERGY", "Account: TEST 001", "DUE DATE 2026-12-28",
+      "AMOUNT PAYABLE USD 71.25"], "USD", "71.25", [], 0.4),
+    (["HOTEL INVOICE", "BIRCH HOUSE", "Folio: ROOM 17", "Room service 12.25",
+      "Room charge 110.00", "INVOICE TOTAL    EUR 122.25"], "EUR", "122.25", ["room service", "room charge"], 0),
+    (["WILLOW BISTRO", "Soup 8.00", "Cake 6.00", "SUBTOTAL 14.00", "GRATUITY 2.00",
+      "GRAND TOTAL CAD 16.00"], "CAD", "16.00", ["soup", "cake"], 0.55),
+])
+def test_document_layout_samples(lines, currency, total, expected_items, blur):
+    # Synthetic images deliberately vary the width of the right-hand amount column.
+    image = Image.new("L", (1000, 80 + len(lines) * 64), 245)
+    draw = ImageDraw.Draw(image)
+    font = ImageFont.load_default(size=40)
+    for index, line in enumerate(lines):
+        label, _, amount = line.rpartition(" ")
+        y = 25 + index * 64
+        if re.fullmatch(r"\d+\.\d{2}", amount):
+            draw.text((45, y), label, font=font, fill=30)
+            amount_x = max(380 + index % 2 * 30, 80 + int(draw.textlength(label, font=font)))
+            draw.text((amount_x, y), amount, font=font, fill=30)
+        else:
+            draw.text((45, y), line, font=font, fill=30)
+    data = BytesIO()
+    image.filter(ImageFilter.GaussianBlur(blur)).save(data, format="PNG")
+    recognized = FixtureOCR(lines).recognize(data.getvalue())
+    result = extract_document("receipt", recognized)
+    assert (result["fields"].get("currency"), result["fields"].get("total")) == (currency, total), [
+        line.text for line in recognized
+    ]
+    assert [row["name"].casefold() for row in result["items"]] == expected_items, recognized
+
+
+def test_non_itemized_document_creates_one_expense_without_synthetic_items(client, db_session, historical_group, as_user):
+    data = historical_group
+    as_user(data["alice_id"])
+    base = f"/groups/{data['group_id']}/documents"
+    upload = client.post(base + "/receipt", content=synthetic_image(["UTILITY BILL", "AMOUNT DUE USD 40.00"]))
+    assert upload.status_code == 201
+    doc = base + "/" + upload.json()["id"]
+    assert client.post(doc + "/manual-review").status_code == 200
+    draft = {"merchant": None, "description": "Utility bill", "currency": "USD", "total": "40.00",
+             "subtotal": None, "tax": None, "tip": None, "discount": None, "items": [],
+             "split_mode": "Items", "shares": []}
+    assert client.post(doc + "/receipt-preview", json=draft).status_code == 422
+    draft["shares"] = [{"user_id": data["alice_id"], "value": "65"}, {"user_id": data["bob_id"], "value": "35"}]
+    for mode, expected in [("Equal", ["20.00", "20.00"]), ("Percent", ["26.00", "14.00"]),
+                           ("Exact", ["26.00", "14.00"])]:
+        draft["split_mode"] = mode
+        if mode == "Exact":
+            for share, amount in zip(draft["shares"], expected, strict=True):
+                share["value"] = amount
+        response = client.post(doc + "/receipt-preview", json=draft)
+        assert response.status_code == 200
+        assert {key: Decimal(value) for key, value in response.json()["shares"].items()} == dict(zip(
+            (str(data["alice_id"]), str(data["bob_id"])), map(Decimal, expected), strict=True,
+        ))
+    assert client.post(doc + "/receipt-preview", json={**draft, "subtotal": "38.00"}).status_code == 422
+    result = client.post(doc + "/apply-receipt", json=draft)
+    assert result.status_code == 200
+    assert client.post(doc + "/apply-receipt", json=draft).json() == result.json()
+    saved = client.get(doc).json()
+    assert saved["reviewed"]["items"] == []
+    assert saved["reviewed"]["subtotal"] is None
 
 
 def test_starbucks_receipt_ocr_excludes_card_tender():
@@ -188,6 +268,7 @@ def test_receipt_layouts_preserve_numeric_product_names():
         result = receipt_from_lines(header, line, "TOTAL USD 8.00")
         assert result["items"] == [{
             "name": name, "quantity": quantity, "unit_price": price, "line_total": "8.00", "confidence": 96,
+            **({"inferred_unit_price": True} if header == "Item Qty Amount" else {}),
         }], (header, line)
 
 
@@ -317,11 +398,24 @@ def test_receipt_upload_ocr_review_and_atomic_expense(client, db_session, histor
     preview = client.post(doc + "/receipt-preview", json=review)
     assert preview.status_code == 200
     assert list(preview.json()["shares"].values()) == ["3", "7.01"]
-    applied = client.post(doc + "/apply-receipt", json=review)
+    mixed = {**review, "items": [
+        {"name": "Shared bread", "quantity": "1", "unit_price": "5.00", "line_total": "5.00",
+         "allocation_method": "exact", "assignments": [
+             {"user_id": data["alice_id"], "value": "3.00"}, {"user_id": data["bob_id"], "value": "2.00"},
+         ]},
+        {"name": "Personal bread", "quantity": "1", "unit_price": "5.00", "line_total": "5.00",
+         "allocation_method": "equal", "assignments": [{"user_id": data["bob_id"]}]},
+    ]}
+    assert client.post(doc + "/receipt-preview", json=mixed).json() == preview.json()
+    mixed["items"][1]["assignments"][0]["user_id"] = data["outsider_id"]
+    assert client.post(doc + "/apply-receipt", json=mixed).status_code == 422
+    assert client.get(doc).json()["status"] == "review"
+    mixed["items"][1]["assignments"][0]["user_id"] = data["bob_id"]
+    applied = client.post(doc + "/apply-receipt", json=mixed)
     assert applied.status_code == 200
     assert client.delete(doc).status_code == 409
     detail = client.get(doc).json()
-    assert detail["reviewed"]["items"] == review["items"]
+    assert detail["reviewed"]["items"] == mixed["items"]
     assert {
                 user_id: Decimal(amount)
                 for user_id, amount in detail["saved_shares"].items()
@@ -333,8 +427,8 @@ def test_receipt_upload_ocr_review_and_atomic_expense(client, db_session, histor
     expense_list = client.get(f"/groups/{group_id}/expenses").json()
     receipt_expense = next(item for item in expense_list if item["id"] == applied.json()["expense_id"])
     assert receipt_expense["receipt_document_id"] == detail["id"]
-    assert client.post(doc + "/apply-receipt", json=review).json() == applied.json()
-    assert client.post(doc + "/apply-receipt", json={**review, "merchant": "Changed"}).status_code == 409
+    assert client.post(doc + "/apply-receipt", json=mixed).json() == applied.json()
+    assert client.post(doc + "/apply-receipt", json={**mixed, "merchant": "Changed"}).status_code == 409
     expenses_after_retry = client.get(f"/groups/{group_id}/expenses").json()
     assert {item["id"] for item in expenses_after_retry} == {item["id"] for item in expense_list}
     balances, issues = inspect_ledger(db_session, group_id)
@@ -492,6 +586,43 @@ def test_quantity_discount_tax_and_tip_rounding():
     with pytest.raises(ValueError, match="do not reconcile"):
         allocate_receipt(review.model_copy(update={"total": Decimal("22.01")}))
 
+    scenarios = [
+        ("equal", "14.99", "1", "14.99", [{}, {}], ["7.50", "7.49"]),
+        ("equal", "20.00", "1", "20.00", [{}, {}], ["10", "10"]),
+        ("equal", "18.00", "1", "18.00", [{}, {}, {}], ["6", "6", "6"]),
+        ("percentage", "30.00", "1", "30.00", [{"value": "70"}, {"value": "30"}], ["21", "9"]),
+        ("quantity", "12.00", "6", "2.00", [{"quantity": "2"}, {"quantity": "4"}], ["4", "8"]),
+        ("exact", "20.00", "1", "20.00", [{"value": "5"}, {"value": "15"}], ["5", "15"]),
+        ("equal", "24.00", "1", "24.00", [{}, {}, {}, {}], ["6", "6", "6", "6"]),
+        ("equal", "1.00", "1", "1.00", [{}], ["1"]),
+    ]
+    mixed_items = []
+    mixed_shares = {}
+    for method, total, quantity, price, assignments, expected in scenarios:
+        line = {
+            "name": "Sample purchase", "quantity": quantity, "unit_price": price,
+            "line_total": total, "allocation_method": method,
+            "assignments": [dict(user_id=index, **entry) for index, entry in enumerate(assignments, 1)],
+        }
+        payload = {"merchant": "Fixture", "currency": "USD", "subtotal": total, "total": total,
+                   "tax": "0", "discount": "0", "tip": "0", "items": [line]}
+        expected_shares = {index: Decimal(value) for index, value in enumerate(expected, 1)}
+        assert allocate_receipt(ReceiptReview.model_validate(payload)) == expected_shares
+        if method in ("percentage", "exact"):
+            line["assignments"][0]["value"] = "0"
+            with pytest.raises(ValueError, match="must total|must equal"):
+                allocate_receipt(ReceiptReview.model_validate(payload))
+            line["assignments"][0]["value"] = assignments[0]["value"]
+        mixed_items.append(line)
+        for user, amount in expected_shares.items():
+            mixed_shares[user] = mixed_shares.get(user, Decimal(0)) + amount
+    mixed_total = sum(Decimal(item["line_total"]) for item in mixed_items)
+    merged = ReceiptReview.model_validate({
+        "merchant": "Fixture", "currency": "USD", "subtotal": mixed_total, "total": mixed_total,
+        "tax": "0", "discount": "0", "tip": "0", "items": mixed_items,
+    })
+    assert allocate_receipt(merged) == mixed_shares
+
 
 def test_ocr_timeout_is_sanitized(monkeypatch):
     def timeout(*args, **kwargs):
@@ -631,6 +762,18 @@ def test_partial_receipt_layout_and_low_confidence():
     low = extract_document("receipt", [RecognizedLine("TOTAL USD 4.50", 41)])
     assert "low_confidence" in low["warnings"]
     assert "missing_items" in low["warnings"]
+
+    for unsupported in (
+        ["SPRING OPEN HOUSE", "FREE SAMPLES", "SATURDAY ONLY"],
+        ["PRODUCT CATALOG", "NOTEBOOK", "PENCIL"],
+        ["SHOPPING LIST", "2 APPLES", "1 BREAD"],
+        [],
+        ["DELIVERY NOTE", "RECEIVED IN GOOD CONDITION"],
+    ):
+        recognized = FixtureOCR(unsupported).recognize(synthetic_image(unsupported))
+        extraction = extract_document("receipt", recognized)
+        assert not extraction["items"], recognized
+        assert not set(extraction["fields"]) & {"subtotal", "total", "tax", "discount", "tip"}, recognized
 
 
 @pytest.mark.parametrize("status", ["queued", "review", "failed"])

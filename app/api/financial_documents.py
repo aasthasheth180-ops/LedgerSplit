@@ -141,6 +141,13 @@ def apply_receipt(
     document = owned_document(db, group_id, user.id, document_id, write=True)
     preview = preview_receipt(group_id, document_id, review, db, user)
     reviewed = review.model_dump(mode="json")
+    for item in reviewed["items"]:
+        if item["allocation_method"] is None:
+            item.pop("allocation_method")
+        for assignment in item["assignments"]:
+            for field in ("value", "quantity"):
+                if assignment[field] is None:
+                    assignment.pop(field)
     if review.description is None:
         reviewed.pop("description")
     if document.status == "applied" and document.reviewed != reviewed:

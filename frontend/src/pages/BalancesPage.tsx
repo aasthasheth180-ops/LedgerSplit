@@ -1,5 +1,6 @@
 
 import { useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import {
   Area,
   AreaChart,
@@ -61,10 +62,11 @@ export default function BalancesPage() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [period, setPeriod] = useState<Period>("30 Days");
-  const [selectedGroup, setSelectedGroup] = useState("All Groups");
+  const [searchParams] = useSearchParams();
+  const [selectedGroup, setSelectedGroup] = useState(searchParams.get("group") ?? "All Groups");
 
   const navigate = useNavigate();
-  const { groups, currentUserId, isLoading, error, reload, reloadGroups } = useGroupFinances();
+  const { groups, currentUserId, isLoading, error, reload, reloadGroups } = useGroupFinances(true);
   const { request } = useApi();
   const submission = useAuthSubmission();
   const [tracker] = useState(() => createIdempotencyTracker());
@@ -79,7 +81,7 @@ export default function BalancesPage() {
   const money = (n: number) => formatMoney(minorToDecimal(Math.round(n * scale),currency),currency);
   const name = (g: typeof groups[number], id: number) => g.members.find(m => m.user_id === id)?.full_name || `Member ${id}`;
   const groupBalances = active.map(g => ({id:g.id,name:g.name,color:g.color,amount:units(g.balances.find(b=>b.user_id===currentUserId)?.net_balance ?? "0")/scale}));
-  const groupChartData = groupBalances.map(g=>({...g,chartAmount:Math.abs(g.amount)}));
+  const groupChartData = groupBalances.filter(g=>g.amount!==0).map(g=>({...g,chartAmount:Math.abs(g.amount)}));
   const netUnits = active.map(g=>units(g.balances.find(b=>b.user_id===currentUserId)?.net_balance ?? "0"));
   const youAreOwed = netUnits.reduce((a,b)=>a+Math.max(0,b),0)/scale;
   const youOwe = netUnits.reduce((a,b)=>a+Math.max(0,-b),0)/scale;
@@ -93,7 +95,7 @@ export default function BalancesPage() {
   const filteredPeopleYouOwe=people.filter(p=>!p.incoming);
   const history=active.flatMap(g=>g.payments.filter(p=>p.from_user_id===currentUserId||p.to_user_id===currentUserId).map(p=>({...p,person:name(g,p.from_user_id===currentUserId?p.to_user_id:p.from_user_id),group:g.name,direction:p.from_user_id===currentUserId?"Sent":"Received",date:new Date(p.confirmed_at??p.created_at).toLocaleDateString(),amountValue:units(p.amount)/scale})));
   const settledVolume=history.filter(p=>p.status==="confirmed").reduce((n,p)=>n+units(p.amount),0)/scale;
-  const settlementHistory=history.filter(p=>`${p.person} ${p.group}`.toLowerCase().includes(search.trim().toLowerCase())).sort((a,b)=>b.created_at.localeCompare(a.created_at));
+  const settlementHistory=history.filter(p=>`${p.person} ${p.group}`.toLowerCase().includes(search.trim().toLowerCase())).sort((a,b)=>Date.parse(b.confirmed_at ?? b.created_at)-Date.parse(a.confirmed_at ?? a.created_at));
   // Reconstruct end-of-day net positions from recorded ledger events, not expense dates.
   const [today] = useState(() => new Date());
   const filteredHistory = (()=>{
@@ -101,7 +103,12 @@ export default function BalancesPage() {
     const days=period==="7 Days"?7:period==="30 Days"?30:90;
     const divisor=10**currencyDigits(currency);
     const events=selected.map(g=>[
-      ...g.expenses.map(e=>({at:Date.parse(e.created_at),delta:(e.paid_by===currentUserId?parseMinor(e.amount,currency):0)-parseMinor(e.splits.find(s=>s.user_id===currentUserId)?.amount_owed??"0",currency)})),
+      ...g.expenses.flatMap(expense => {
+        const delta = (expense.paid_by === currentUserId ? units(expense.amount) : 0)
+          - units(expense.splits.find(split => split.user_id === currentUserId)?.amount_owed ?? "0");
+        const recorded = { at: Date.parse(expense.created_at), delta };
+        return expense.voided_at ? [recorded, { at: Date.parse(expense.voided_at), delta: -delta }] : [recorded];
+      }),
       ...g.payments.filter(p=>p.status==="confirmed"&&p.confirmed_at).map(p=>({at:Date.parse(p.confirmed_at!),delta:(p.from_user_id===currentUserId?1:p.to_user_id===currentUserId?-1:0)*parseMinor(p.amount,currency)}))
     ]);
     return Array.from({length:days},(_,i)=>{const day=new Date(today);day.setDate(day.getDate()-days+1+i);day.setHours(23,59,59,999);const balances=events.map(es=>es.reduce((n,e)=>n+(e.at<=day.getTime()?e.delta:0),0));return {date:day.toLocaleDateString("en-CA"),owed:balances.reduce((n,b)=>n+Math.max(0,b),0)/divisor,owe:balances.reduce((n,b)=>n+Math.max(0,-b),0)/divisor};});
@@ -251,7 +258,7 @@ export default function BalancesPage() {
                 End-of-day balances reconstructed from recorded ledger events.
               </p>
 
-              <div className="mt-5 h-[300px] w-full">
+              {filteredHistory.some(day => day.owed || day.owe) ? <div className="mt-5 h-[300px] w-full">
                 <ResponsiveContainer width="100%" height="100%">
                   <AreaChart data={filteredHistory}>
                     <defs>
@@ -290,7 +297,7 @@ export default function BalancesPage() {
                     />
                   </AreaChart>
                 </ResponsiveContainer>
-              </div>
+              </div> : <p className="mt-5 text-sm">No outstanding balances during this period.</p>}
             </div>
 
             {/* Group chart */}
@@ -301,7 +308,7 @@ export default function BalancesPage() {
               </p>
 
               <div className="mt-5 grid items-center gap-3 md:grid-cols-2">
-                <div className="h-[260px] min-w-0">
+                {groupChartData.length > 0 ? <div className="h-[260px] min-w-0">
                   <ResponsiveContainer width="100%" height="100%">
                     <PieChart>
                       <Pie
@@ -330,7 +337,7 @@ export default function BalancesPage() {
                                     />
                     </PieChart>
                   </ResponsiveContainer>
-                </div>
+                </div> : <p className="text-sm">Selected groups have no outstanding balances.</p>}
 
                 <div className="space-y-4">
                   {groupBalances.map((group) => (

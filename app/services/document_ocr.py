@@ -10,9 +10,20 @@ from PIL import Image, ImageOps
 
 
 @dataclass(frozen=True)
+class RecognizedWord:
+    text: str
+    confidence: int
+    left: int
+    top: int
+    width: int
+    height: int
+
+
+@dataclass(frozen=True)
 class RecognizedLine:
     text: str
     confidence: int
+    words: tuple[RecognizedWord, ...] = ()
 
 
 class OCRProvider(Protocol):
@@ -54,11 +65,14 @@ class TesseractOCR:
                     identity = tuple(row[field] for field in (
                         "page_num", "block_num", "par_num", "line_num",
                     ))
-                    lines[identity].append((row["text"], int(float(row["conf"]))))
+                    lines[identity].append(RecognizedWord(
+                        row["text"], int(float(row["conf"])),
+                        *(int(row[key]) for key in ("left", "top", "width", "height")),
+                    ))
         except (UnicodeError, KeyError, ValueError, OverflowError, csv.Error) as exc:
             raise OCRFailure("Invalid OCR response") from exc
         return [
-            RecognizedLine(" ".join(word for word, _ in words)[:500],
-                           min(conf for _, conf in words))
+            RecognizedLine(" ".join(word.text for word in words)[:500],
+                           min(word.confidence for word in words), tuple(words))
             for words in list(lines.values())[:200]
         ]

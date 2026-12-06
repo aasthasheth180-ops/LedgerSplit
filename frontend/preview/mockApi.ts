@@ -4,6 +4,7 @@ const group = { id: 1, name: "Weekend workshop", currency: "USD" };
 const mapleGroup = { id: 2, name: "Maple Market demo", currency: "USD" };
 const largeGroup = { id: 3, name: "Large receipt demo", currency: "USD" };
 const coffeeGroup = { id: 4, name: "Coffee receipt demo", currency: "USD" };
+const fourMemberGroup = { id: 5, name: "Large receipt demo (four members)", currency: "USD" };
 const mapleItems = [
   ["Milk", "2", "4.00", "8.00"], ["Bread", "2", "3.00", "6.00"],
   ["Eggs", "1", "6.00", "6.00"], ["Rice", "1", "20.00", "20.00"],
@@ -14,7 +15,7 @@ const upload = { id: "preview-document", status: "queued", extraction: null };
 type Share = { user_id: number; value: string };
 type ReceiptDraft = { merchant: string; description?: string; total: string; tax: string; discount: string; tip: string;
   split_mode: "Items" | "Equal" | "Percent" | "Exact"; shares: Share[];
-  items: { line_total: string; assignments: { user_id: number; quantity: string }[] }[];
+  items: { line_total: string; allocation_method?: string; assignments: { user_id: number; quantity?: string; value?: string }[] }[];
 };
 const appliedGroups = new Map<string, { draft: ReceiptDraft; shares: Record<string, string> }>();
 const originals = new Map<string, Blob>();
@@ -57,11 +58,14 @@ function receiptShares(draft: ReceiptDraft) {
     amounts = new Map();
     for (const item of draft.items) {
       // Quantity is already validated and serialized at thousandth-unit precision by the UI.
-      const weights: [number, number][] = item.assignments.map(({ user_id, quantity }) => {
-        const [whole, fraction = ""] = quantity.split(".");
+      const weights: [number, number][] = item.assignments.map(({ user_id, quantity, value }) => {
+        if (item.allocation_method === "equal") return [user_id, 1];
+        if (item.allocation_method === "percentage" || item.allocation_method === "exact") return [user_id, minor(value ?? "")];
+        const [whole, fraction = ""] = (quantity ?? "").split(".");
         return [user_id, Number(whole) * 1_000 + Number(fraction.padEnd(3, "0"))];
       });
-      for (const [id, value] of distribute(minor(item.line_total), weights)) {
+      const itemShares = item.allocation_method === "exact" ? new Map(weights) : distribute(minor(item.line_total), weights);
+      for (const [id, value] of itemShares) {
         amounts.set(id, (amounts.get(id) ?? 0) + value);
       }
     }
@@ -84,18 +88,19 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   options.signal?.throwIfAborted();
   const groupId = path.split("/")[2];
   const applied = appliedGroups.get(groupId);
-  const large = path.startsWith("/groups/3/");
+  const large = groupId === "3" || groupId === "5";
   const maple = path.startsWith("/groups/2/") || large;
-  const receiptTotal = large ? "300.00" : maple ? "100.00" : "25.80";
+  const receiptTotal = large ? "400.00" : maple ? "100.00" : "25.80";
   const members = ["Sample Member", "Robin", "Alex", "Jordan", "Cameron", "Morgan", "Drew", "Taylor"]
-    .slice(0, large ? 8 : maple ? 2 : 1)
+    .slice(0, large ? (groupId === "5" ? 4 : 8) : maple ? 2 : 1)
     .map((full_name, index) => ({ user_id: index + 1, role: index ? "member" : "owner", full_name }));
   const receipt = maple ? {
     ...reviewed,
     extraction: {
       fields: { merchant: "Maple Market", currency: "USD", subtotal: receiptTotal, tax: "0.00", total: receiptTotal },
       items: large ? [...mapleItems, ...mapleItems.map(item => ({ ...item, name: item.name + " (2)" })),
-        ...mapleItems.map(item => ({ ...item, name: item.name + " (3)" }))] : mapleItems,
+        ...mapleItems.map(item => ({ ...item, name: item.name + " (3)" })),
+        ...mapleItems.map(item => ({ ...item, name: item.name + " (4)" }))] : mapleItems,
       confidence: { merchant: 98 }, warnings: [],
     },
   } : groupId === "4" ? coffeeReceipt : reviewed;
@@ -103,9 +108,9 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   if (path === "/users/me") result = { id: 1, full_name: "Sample Member" };
   else if (path === "/users/me/preferences") result = { preferred_currency: "USD" };
   else if (path === "/notifications") result = { unread_count: 0, items: [] };
-  else if (path === "/groups") result = [group, mapleGroup, largeGroup, coffeeGroup];
+  else if (path === "/groups") result = [group, mapleGroup, largeGroup, coffeeGroup, fourMemberGroup];
   else if (path.endsWith("/members")) result = members;
-  else if (path.includes("/financial-audit?")) result = [
+  else if (path.includes("/financial-audit?") || path.includes("/financial-activity?")) result = [
     { id: 1, operation: "expense.created", entity_kind: "expense", entity_id: 8, occurred_at: "2026-11-28T14:00:00Z", after: { amount: "25.80", description: "Workshop supplies" } },
     { id: 2, operation: "payment.confirmed", entity_kind: "payment", entity_id: 3, occurred_at: "2026-11-29T15:00:00Z", after: { amount: "12.90" } },
   ];
@@ -136,7 +141,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   else if (path.endsWith("/payments") || path.endsWith("/payment-requests") || path.endsWith("/payment-evidence")) result = [];
   else if (path.endsWith("/balances")) result = { balances: [] };
   else if (path.endsWith("/settlements")) result = { settlements: [] };
-  else if (path.endsWith("/expenses")) result = applied ? [{
+  else if (/\/expenses(?:\?|$)/.test(path)) result = applied ? [{
     id: 8, group_id: Number(groupId), paid_by: 1, amount: applied.draft.total,
     description: applied.draft.description || applied.draft.merchant,
     expense_date: "2026-11-28", created_at: "2026-11-28T14:00:00Z", category: "Other",

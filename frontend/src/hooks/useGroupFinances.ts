@@ -13,7 +13,7 @@ export interface GroupFinances extends GroupWithMembers {
   settlements: SettlementResponse['settlements'];
 }
 
-export function useGroupFinances() {
+export function useGroupFinances(includeVoided = false) {
   const { request } = useApi();
   const { groups, currentUserId, isLoading: groupsLoading, error: groupsError, reload: reloadGroups } = useGroups();
   type Result = { source: typeof groups; request: typeof request; revision: number; userId: typeof currentUserId; data: GroupFinances[]; error: string };
@@ -29,7 +29,7 @@ export function useGroupFinances() {
         const result = await Promise.all(groups.map(async group => {
           const base = `/groups/${group.id}`;
           const [expenses, payments, paymentRequests, balances, settlements] = await Promise.all([
-            request<ExpenseResponse[]>(`${base}/expenses`, {signal}),
+            request<ExpenseResponse[]>(`${base}/expenses${includeVoided ? "?include_voided=true" : ""}`, {signal}),
             request<PaymentResponse[]>(`${base}/payments`, {signal}),
             request<PaymentRequestResponse[]>(`${base}/payment-requests`, {signal}),
             request<BalanceResponse>(`${base}/balances`, {signal}),
@@ -44,7 +44,7 @@ export function useGroupFinances() {
     }
     void load();
     return () => controller.abort();
-  }, [groups, groupsLoading, groupsError, request, revision, currentUserId]);
+  }, [groups, groupsLoading, groupsError, request, revision, currentUserId, includeVoided]);
   const current = !groupsLoading && !groupsError && result && result.source === groups && result.request === request && result.revision === revision && result.userId === currentUserId ? result : null;
   return { groups: current?.data ?? [], currentUserId, isLoading: groupsLoading || (!groupsError && !current), error: groupsError || current?.error || '', reload, reloadGroups };
 }

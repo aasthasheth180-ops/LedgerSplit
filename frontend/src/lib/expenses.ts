@@ -33,5 +33,6 @@ export interface ExpenseResponse {
   reference: string | null;
   split_method: "Equal" | "Exact" | "Percent";
   created_at: string;
+  voided_at?: string | null;
   splits: ExpenseSplitResponse[];
 }

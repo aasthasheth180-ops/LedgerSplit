@@ -25,7 +25,7 @@ let user:number; let requests:unknown[]; let payments:typeof payment[]; let fail
 beforeEach(()=>{user=1;requests=[];payments=[];fail=false;request.mockReset();request.mockImplementation(async(path:string,options?:RequestInit)=>{
  if(path==='/users/me')return {id:user}; if(path==='/groups')return [group]; if(path==='/groups/7/members')return members;
  if(options?.method==='POST')return {id:99};
- if(path==='/groups/7/expenses'){if(fail)throw new Error('Financial network failure');return [expense];}
+ if(path==='/groups/7/expenses'||path==='/groups/7/expenses?include_voided=true'){if(fail)throw new Error('Financial network failure');return [expense];}
  if(path==='/groups/7/payments')return payments;
  if(path==='/groups/7/payment-requests')return requests;
  if(path==='/groups/7/balances')return {group_id:7,balances:[{user_id:1,net_balance:'50.00'},{user_id:2,net_balance:'-50.00'}]};
@@ -38,6 +38,18 @@ function change(label:RegExp,value:string){fireEvent.change(screen.getByLabelTex
 async function expenseForm(){render(<MemoryRouter><AddExpensePage/></MemoryRouter>);await screen.findByRole('option',{name:/Test household/});change(/Target group/i,'7');change(/^Description$/i,'Dinner');change(/Total Amount/i,'100');}
 async function requestForm(){render(<MemoryRouter><CreatePaymentRequestPage/></MemoryRouter>);await screen.findByRole('option',{name:/Test household/});change(/Target Group/i,'7');change(/Recipient Member/i,'2');change(/Requested Amount/i,'40');}
 describe('Financial integration',()=>{
+ it('refreshes a visible financial view on focus and uses a zero-balance empty state', async () => {
+   const normal = request.getMockImplementation()!;
+   let settled = false;
+   request.mockImplementation((path: string, options?: RequestInit) => settled && path === '/groups/7/balances'
+     ? Promise.resolve({ balances: [{ user_id: 1, net_balance: '0.00' }, { user_id: 2, net_balance: '0.00' }] })
+     : normal(path, options));
+   render(<MemoryRouter><BalancesPage /></MemoryRouter>);
+   await screen.findAllByRole('heading', { name: '$50.00' });
+   settled = true;
+   fireEvent(window, new Event('focus'));
+   await screen.findByText('Selected groups have no outstanding balances.');
+ });
  it('loads real expenses and split details',async()=>{render(<MemoryRouter><ExpensesPage/></MemoryRouter>);await screen.findByText('Weekly groceries');fireEvent.click(screen.getByRole('button',{name:'View Split'}));expect(within(screen.getByRole('dialog')).getByText('Bob Example')).toBeTruthy();fireEvent.click(screen.getByRole('button',{name:'Close Breakdown'}));change(/Filter expenses/i,'missing');expect(screen.queryByText('Weekly groceries')).toBeNull();});
  it.each(['equal','exact','percentage'])('submits %s expense allocations',async(mode)=>{await expenseForm();if(mode==='exact'){fireEvent.click(screen.getByRole('button',{name:'Exact Amounts'}));change(/Alice Example share/i,'30');change(/Bob Example share/i,'70');}if(mode==='percentage'){fireEvent.click(screen.getByRole('button',{name:'Percentages'}));change(/Alice Example percentage/i,'30');change(/Bob Example percentage/i,'70');}fireEvent.click(screen.getByRole('button',{name:/Save & Record Expense/}));await waitFor(()=>expect(posts('/groups/7/expenses')).toHaveLength(1));const options=posts('/groups/7/expenses')[0][1];expect(JSON.parse(options.body)).toMatchObject({amount:'100.00',split_method:mode==='equal'?'Equal':mode==='exact'?'Exact':'Percent',splits:[{user_id:1,amount_owed:mode==='equal'?'50.00':'30.00'},{user_id:2,amount_owed:mode==='equal'?'50.00':'70.00'}]});expect(new Headers(options.headers).get('Idempotency-Key')).toBeTruthy();});
  it('blocks excessive request and submits valid request',async()=>{await requestForm();change(/Requested Amount/i,'51');const button=screen.getByRole('button',{name:'Create Payment Request'});expect((button as HTMLButtonElement).disabled).toBe(true);change(/Requested Amount/i,'40');fireEvent.click(button);await waitFor(()=>expect(posts('/groups/7/payment-requests')).toHaveLength(1));expect(JSON.parse(posts('/groups/7/payment-requests')[0][1].body)).toMatchObject({debtor_id:2,amount:'40.00'});});

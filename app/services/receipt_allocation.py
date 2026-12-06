@@ -12,7 +12,8 @@ Quantity = Annotated[Decimal, Field(gt=0, max_digits=10, decimal_places=3)]
 
 class ItemAssignment(BaseModel):
     user_id: int = Field(gt=0, le=2147483647)
-    quantity: Quantity
+    quantity: Quantity | None = None
+    value: Money | None = None
 
 
 class ReceiptItem(BaseModel):
@@ -21,6 +22,7 @@ class ReceiptItem(BaseModel):
     unit_price: Money
     line_total: Money
     assignments: list[ItemAssignment] = Field(default_factory=list, max_length=100)
+    allocation_method: Literal["quantity", "equal", "percentage", "exact"] | None = None
 
 
 class ReceiptShare(BaseModel):
@@ -29,16 +31,16 @@ class ReceiptShare(BaseModel):
 
 
 class ReceiptReview(BaseModel):
-    merchant: str = Field(min_length=1, max_length=120)
+    merchant: str | None = Field(min_length=1, max_length=120)
     description: str | None = Field(default=None, min_length=1, max_length=255)
     date: CalendarDate | None = None
     currency: str = Field(pattern=r"^[A-Z]{3}$")
-    subtotal: Money
-    tax: Money
-    discount: Money
-    tip: Money
+    subtotal: Money | None
+    tax: Money | None
+    discount: Money | None
+    tip: Money | None
     total: Money
-    items: list[ReceiptItem] = Field(min_length=1, max_length=100)
+    items: list[ReceiptItem] = Field(max_length=100)
     split_mode: Literal["Items", "Equal", "Percent", "Exact"] = "Items"
     shares: list[ReceiptShare] = Field(default_factory=list, max_length=100)
 
@@ -59,6 +61,37 @@ def allocate_receipt(review: ReceiptReview) -> dict[int, Decimal]:
     return receipt_allocations(review)[0]
 
 
+def item_shares(item: ReceiptItem, line_total: int, minor) -> dict[int, int]:
+    method = item.allocation_method or "quantity"
+    assignments = item.assignments
+    ids = {entry.user_id for entry in assignments}
+    if not ids or len(ids) != len(assignments):
+        raise ValueError("Select distinct members for each item")
+    if method == "quantity":
+        if any(entry.quantity is None or entry.value is not None for entry in assignments):
+            raise ValueError("Enter a positive quantity for each participant")
+        weights = {entry.user_id: int(entry.quantity * 1000) for entry in assignments}
+        if sum(weights.values()) != item.quantity * 1000:
+            raise ValueError("Assign the full item quantity once per participant")
+    elif method == "equal":
+        if any(entry.quantity is not None or entry.value is not None for entry in assignments):
+            raise ValueError("Equal item splits accept participants only")
+        weights = {user_id: 1 for user_id in ids}
+    else:
+        if any(entry.quantity is not None or entry.value is None for entry in assignments):
+            raise ValueError("Enter a share for each item participant")
+        if method == "percentage":
+            weights = {entry.user_id: int(entry.value * 100) for entry in assignments}
+            if sum(weights.values()) != 10_000:
+                raise ValueError("Item percentages must total 100")
+        else:
+            amounts = {entry.user_id: minor(entry.value) for entry in assignments}
+            if sum(amounts.values()) != line_total:
+                raise ValueError("Exact item shares must equal the line total")
+            return amounts
+    return distribute(line_total, weights)
+
+
 def receipt_allocations(review: ReceiptReview) -> tuple[dict[int, Decimal], dict[int, dict[str, Decimal]]]:
     scale = 1 if review.currency == "JPY" else 100
 
@@ -68,10 +101,23 @@ def receipt_allocations(review: ReceiptReview) -> tuple[dict[int, Decimal], dict
             raise ValueError("Amount exceeds the currency precision")
         return int(scaled)
 
-    subtotal, tax, discount, tip, total = map(minor, (
-        review.subtotal, review.tax, review.discount, review.tip, review.total,
-    ))
-    if subtotal <= 0 or total <= 0 or discount > subtotal or total != subtotal - discount + tax + tip:
+    if not (review.merchant and review.merchant.strip() or review.description and review.description.strip()):
+        raise ValueError("Enter a merchant or expense description")
+    total = minor(review.total)
+    if total <= 0:
+        raise ValueError("The final amount must be positive")
+    subtotal, tax, discount, tip = (
+        minor(value) if value is not None else None
+        for value in (review.subtotal, review.tax, review.discount, review.tip)
+    )
+    if review.items and None in (subtotal, tax, discount, tip):
+        raise ValueError("Confirm the subtotal and adjustments for itemized review")
+    if not review.items and review.split_mode == "Items":
+        raise ValueError("Item allocation requires reviewed line items")
+    if subtotal is not None and (
+        subtotal <= 0 or (discount or 0) > subtotal or
+        total != subtotal - (discount or 0) + (tax or 0) + (tip or 0)
+    ):
         raise ValueError("Receipt subtotal, adjustments and final total do not reconcile")
     base = defaultdict(int)
     line_sum = 0
@@ -82,12 +128,9 @@ def receipt_allocations(review: ReceiptReview) -> tuple[dict[int, Decimal], dict
         line_sum += line_total
         if review.split_mode != "Items":
             continue
-        quantities = {entry.user_id: int(entry.quantity * 1000) for entry in item.assignments}
-        if len(quantities) != len(item.assignments) or sum(quantities.values()) != item.quantity * 1000:
-            raise ValueError("Assign the full item quantity once per participant")
-        for user, share in distribute(line_total, quantities).items():
+        for user, share in item_shares(item, line_total, minor).items():
             base[user] += share
-    if line_sum != subtotal:
+    if review.items and line_sum != subtotal:
         raise ValueError("Item totals do not match the receipt subtotal")
     if review.split_mode != "Items":
         if not review.shares or len({row.user_id for row in review.shares}) != len(review.shares):

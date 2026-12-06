@@ -69,11 +69,13 @@ def list_group_expenses(
     group_id: int,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    include_voided: bool = False,
 ):
     results = get_group_expenses(
         db=db,
         group_id=group_id,
         requester_id=current_user.id,
+        include_voided=include_voided,
     )
     receipt = FinancialDocument
     receipts = dict(db.execute(select(receipt.expense_id, receipt.id).where(
@@ -94,6 +96,7 @@ def list_group_expenses(
             reference=expense.reference,
             split_method=expense.split_method,
             created_at=expense.created_at,
+            voided_at=expense.voided_at,
             splits=splits,
             receipt_document_id=str(receipts[expense.id]) if expense.id in receipts else None,
         )

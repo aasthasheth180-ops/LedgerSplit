@@ -5,9 +5,32 @@
 
 # Financial documents and payment assistance
 
+Receipt review supports itemized charges and splitting the final amount only. With itemized charges, the server checks every line against quantity and unit price and reconciles the line sum, adjustments and total. With final-amount review, the reviewer can supply a description if the merchant is unknown. Unrecorded adjustments stay blank. Entering a subtotal requires confirming that the entered amounts reconcile. Both paths use the same receipt ownership, expense transaction and duplicate protection.
+
+Tesseract supplies word positions and confidence. The receipt parser can rejoin separated numeric cells when they align with a single label on the same row. OCR values remain provisional, calculated unit prices are labeled as inferred, and the expense is recorded only after preview and confirmation. The hosted document suite includes synthetic grocery, cafe, utility, hotel and restaurant layouts. The newer fixtures include separated amount columns and mild blur. They cover known failure modes and do not establish an independent real-world accuracy rate.
+
+To evaluate held-out documents locally, create a JSON array under a private corpus directory. Each record contains a relative `image` path, a `fields` object with the expected reviewed values, and an `items` array with `name`, `quantity`, `unit_price` and `line_total` for each printed line. Use an empty array for a non-itemized bill and an empty string for a field expected to be absent. Freeze the labels before running the evaluator and keep these samples separate from parser fixtures. Include readable photos and scans with varied spacing, light, blur and resolution. Use synthetic or consented, sanitized documents and keep the corpus out of Git.
+
+```powershell
+python -m scripts.evaluate_receipt_ocr path\to\private-corpus\manifest.json
+```
+
+The report contains document field match counts, item field match counts, exact item matches and OCR or image failures. Item field scoring matches values against the normalized item name, so a misread name also affects scores for that row's numeric fields. It prints no recognized text, file names or document values. Run the same frozen corpus after parser changes for a comparable result.
+
 ## Local setup
 
 Start the existing stack with the Kafka overlay. The Docker build installs the free Tesseract CLI and its English model. The OCR worker runs separately with one CPU, a memory limit and an execution timeout. Native Windows development can use the Docker worker, or set DOCUMENT_TESSERACT to an installed Tesseract executable and run the Python worker locally.
+
+For a native Windows setup, install the free Windows build and verify that it lists `eng`. Start the worker in the same isolated database configuration as the local API. English trained data is sufficient for the current OCR configuration.
+
+```powershell
+winget install --id UB-Mannheim.TesseractOCR --exact --source winget
+$env:DOCUMENT_TESSERACT = 'C:\Program Files\Tesseract-OCR\tesseract.exe'
+& $env:DOCUMENT_TESSERACT --list-langs
+.venv\Scripts\python.exe -m app.document_worker
+```
+
+Financial History shows owners their administrative audit and reconciliation reports. Regular members see an activity feed with group expenses and payment activity in which they participated. The member response omits raw snapshots, actor identifiers and reconciliation details.
 
 ```powershell
 docker compose --env-file .env.docker -f compose.yaml -f compose.kafka.yaml up -d --build --wait

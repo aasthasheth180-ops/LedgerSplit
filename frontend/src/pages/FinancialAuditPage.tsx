@@ -16,7 +16,7 @@ type Load = { key: string } & ({ events: Entry[]; summary: Summary } | { error: 
 const pageSize = 25;
 const readable = (value: string) => value.replace(/[._]/g, " ");
 
-function Report({ groupId, currency }: { groupId: number; currency: string }) {
+function Report({ groupId, currency, members, owner }: { groupId: number; currency: string; owner: boolean; members: { user_id: number; full_name?: string | null }[] }) {
   const { request } = useApi();
   const [cursors, setCursors] = useState([0]);
   const cursor = cursors[cursors.length - 1];
@@ -34,22 +34,32 @@ function Report({ groupId, currency }: { groupId: number; currency: string }) {
       setLoaded({ key, error: "Financial history took too long to load." });
     }, 20_000);
     Promise.all([
-      request<Entry[]>(path + "/financial-audit?limit=" + pageSize + "&after_id=" + cursor, options),
-      request<Summary>(path + "/financial-reconciliation?limit=100", options),
+      request<Entry[]>(path + (owner ? "/financial-audit?newest_first=true&" : "/financial-activity?") + "limit=" + (pageSize + 1) + (cursor ? "&before_id=" + cursor : ""), options),
+      owner ? request<Summary>(path + "/financial-reconciliation?limit=100", options) : Promise.resolve({ report: null, findings: [] }),
     ]).then(([events, summary]) => {
       if (!options.signal.aborted) setLoaded({ key, events, summary });
     }).catch((error: unknown) => {
       if (!options.signal.aborted) setLoaded({ key, error: error instanceof Error ? error.message : "Unable to load financial history." });
     }).finally(() => window.clearTimeout(timer));
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [cursor, groupId, key, request]);
+  }, [cursor, groupId, key, request, owner]);
+
+  useEffect(() => {
+    function refresh() {
+      setCursors([0]);
+      setRevision(value => value + 1);
+    }
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, []);
 
   if (loaded?.key !== key) return <WorkspaceSkeleton label="Loading financial history" />;
   if ("error" in loaded) return <section className={cardClass + " space-y-3"}>
     <p role="alert">{loaded.error}</p>
     <button type="button" className={actionClass} onClick={() => setRevision(value => value + 1)}>Retry</button>
   </section>;
-  const { events, summary } = loaded;
+  const { summary } = loaded;
+  const events = loaded.events.slice(0, pageSize);
   const eventTypes = [...new Set(events.map(event => event.entity_kind))].sort();
   const visible = events.filter(event => !filter || event.entity_kind === filter);
   const openFindings = summary.findings.filter(item => !item.resolved_at).length;
@@ -59,17 +69,18 @@ function Report({ groupId, currency }: { groupId: number; currency: string }) {
       {[
         ["Events on this page", events.length],
         ["Event types on this page", eventTypes.length],
-        ["Open findings shown", summary.report ? openFindings : "Not checked"],
+        ...(owner ? [["Open findings shown", summary.report ? openFindings : "Not checked"]] : []),
       ].map(([label, value], index) => <div key={label} className={cardClass + (index === 2 ? " col-span-2 sm:col-span-1" : "")}>
         <dt className={mutedClass}>{label}</dt>
         <dd className="mt-1 text-xl font-bold tabular-nums">{value}</dd>
       </div>)}
     </dl>
-    <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1.8fr)_minmax(0,1fr)]">
+    <div className={"grid items-start gap-5 " + (owner ? "xl:grid-cols-[minmax(0,1.8fr)_minmax(0,1fr)]" : "")}>
       <section aria-labelledby="history" className={cardClass + " space-y-4"}>
         <div className="flex flex-wrap items-end justify-between gap-3">
-          <div><h2 id="history" className="text-lg font-bold">Audit history</h2>
-            <p className={mutedClass}>Recorded changes to this group's ledger.</p></div>
+          <div><h2 id="history" className="text-lg font-bold">{owner ? "Audit history" : "Member activity"}</h2>
+            <p className={mutedClass}>Recorded changes to this group's ledger, newest first.</p>
+            <button type="button" className="text-sm font-semibold underline" onClick={() => { setCursors([0]); setRevision(value => value + 1); }}>Refresh history</button></div>
           {events.length > 0 && <label className="w-full text-sm font-semibold sm:w-48">
             Event type
             <select className={"mt-1 " + fieldClass} value={filter} onChange={event => setFilter(event.target.value)}>
@@ -83,14 +94,18 @@ function Report({ groupId, currency }: { groupId: number; currency: string }) {
         </p>}
         <ol className="relative before:absolute before:inset-y-7 before:left-[17px] before:w-px before:bg-[#dce7db] dark:before:bg-[#35483b]">{visible.map(event => {
           const snapshot = event.after ?? event.before;
+          const opening = event.operation === "opening_state";
+          const member = event.entity_kind === "member" || event.operation === "group.member_added"
+            ? members.find(entry => entry.user_id === event.entity_id)?.full_name : null;
           const Icon = event.entity_kind === "expense" ? ReceiptText : event.entity_kind === "member" ? Users : event.entity_kind.startsWith("payment") ? Wallet : ArrowDownUp;
           return <li key={event.id} className="relative flex items-start gap-3 py-2">
             <span className="mt-2 grid size-9 shrink-0 place-items-center rounded-xl bg-[#e3efe5] text-[#325f3f] dark:bg-[#304236] dark:text-[#a4d5af]"><Icon size={16} aria-hidden="true" /></span>
             <div className="flex min-w-0 flex-1 flex-wrap items-start justify-between gap-x-3 gap-y-2 rounded-xl border border-[#e2e8df] bg-[#f7f9f6] p-3 dark:border-[#35483b] dark:bg-[#232b25]">
             <div className="min-w-0 flex-1 basis-40">
-              <p className="break-words font-semibold first-letter:uppercase">{readable(event.operation)}</p>
+              <p className="break-words font-semibold first-letter:uppercase">{opening ? "Opening ledger snapshot" : readable(event.operation)}</p>
+              {opening && <p className={mutedClass}>Recorded when audit history began.</p>}
               {snapshot?.description && <p className={"break-words " + mutedClass}>{snapshot.description}</p>}
-              <p className={"mt-1 break-words " + mutedClass}>{readable(event.entity_kind)} #{event.entity_id} <span aria-hidden="true">/</span> <time dateTime={event.occurred_at}>{new Date(event.occurred_at).toLocaleString()}</time></p>
+              <p className={"mt-1 break-words " + mutedClass}>{member || (readable(event.entity_kind) + " #" + event.entity_id)} <span aria-hidden="true">/</span> <time dateTime={event.occurred_at}>{new Date(event.occurred_at).toLocaleString()}</time></p>
               {(event.before?.amount || event.before?.status || event.after?.status) && <details className="mt-2 text-sm">
                 <summary className="cursor-pointer font-semibold">Event details</summary>
                 <dl className={"mt-2 space-y-1 " + mutedClass}>
@@ -106,10 +121,10 @@ function Report({ groupId, currency }: { groupId: number; currency: string }) {
         })}</ol>
         <div className="flex flex-wrap gap-3">
           {cursors.length > 1 && <button type="button" className={actionClass} onClick={() => { setFilter(""); setCursors(cursors.slice(0, -1)); }}>Previous page</button>}
-          {events.length === pageSize && <button type="button" className={actionClass} onClick={() => { setFilter(""); setCursors([...cursors, events[events.length - 1].id]); }}>Next page</button>}
+          {loaded.events.length > pageSize && <button type="button" className={actionClass} onClick={() => { setFilter(""); setCursors([...cursors, events[events.length - 1].id]); }}>Next page</button>}
         </div>
       </section>
-      <section aria-labelledby="reconciliation" className={cardClass + " space-y-3 text-sm"}>
+      {owner && <section aria-labelledby="reconciliation" className={cardClass + " space-y-3 text-sm"}>
         <h2 id="reconciliation" className="flex items-center gap-2 text-lg font-bold"><ShieldCheck size={20} aria-hidden="true" /> Reconciliation</h2>
         <p className={mutedClass}>{summary.report ? "Last checked " + new Date(summary.report.checked_at).toLocaleString() : "Reconciliation has not run for this group."}</p>
         {summary.report && summary.findings.length === 0 && <p>No findings recorded.</p>}
@@ -118,7 +133,7 @@ function Report({ groupId, currency }: { groupId: number; currency: string }) {
           <p className={mutedClass}>{item.entity_kind} #{item.entity_id} / {item.resolved_at ? "Resolved" : "Open"}</p>
         </li>)}</ul>
         {summary.findings.length === 100 && <p>Showing the first 100 findings.</p>}
-      </section>
+      </section>}
     </div>
     </>
   );
@@ -127,25 +142,25 @@ function Report({ groupId, currency }: { groupId: number; currency: string }) {
 export default function FinancialAuditPage() {
   const { groups, currentUserId, error, isLoading, reload } = useGroups();
   const [selected, select] = useState("");
-  const owned = groups.filter(group => group.members.some(member => member.user_id === currentUserId && member.role === "owner"));
-  const group = owned.find(candidate => String(candidate.id) === selected);
+  const group = groups.find(candidate => String(candidate.id) === selected);
+  const owner = Boolean(group?.members.some(member => member.user_id === currentUserId && member.role === "owner"));
   return (
-    <FinancialWorkspace title="Financial history" description="Review ledger activity and reconciliation for groups you own." icon={<History size={23} />}>
+    <FinancialWorkspace title="Financial history" description="Review group expenses and payments you participate in. Owners can also review audit and reconciliation reports." icon={<History size={23} />}>
       {isLoading ? <WorkspaceSkeleton label="Loading groups" /> : error ? <section className={cardClass + " space-y-3"}>
         <p role="alert">{error}</p><button type="button" className={actionClass} onClick={reload}>Retry</button>
-      </section> : owned.length ? <section className={cardClass + " flex flex-wrap items-end justify-between gap-4"}>
-        <div><h2 className="text-lg font-bold">Group history</h2><p className={mutedClass}>Choose a group you own to view its ledger and reconciliation.</p></div>
+      </section> : groups.length ? <section className={cardClass + " flex flex-wrap items-end justify-between gap-4"}>
+        <div><h2 className="text-lg font-bold">Group history</h2><p className={mutedClass}>Choose a group to view the activity available to your role.</p></div>
         <label className="block w-full space-y-1 text-sm font-semibold sm:w-64"><span>Group</span>
         <select className={"block max-w-lg " + fieldClass} value={group ? selected : ""} onChange={event => select(event.target.value)}>
           <option value="">Select a group</option>
-          {owned.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+          {groups.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
         </select>
       </label></section> : <section className={cardClass + " space-y-2"}>
-        <p>Financial history is available for groups you own.</p>
+        <p>Join or create a group to view financial history.</p>
         <Link className="text-sm font-semibold underline" to="/groups">View groups</Link>
       </section>}
-      {group && !isLoading && !error && <Report key={group.id} groupId={group.id} currency={group.currency} />}
-      {!group && !isLoading && !error && owned.length > 0 && <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1.8fr)_minmax(0,1fr)]">
+      {group && !isLoading && !error && <Report key={group.id + ":" + owner} owner={owner} groupId={group.id} currency={group.currency} members={group.members} />}
+      {!group && !isLoading && !error && groups.length > 0 && <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1.8fr)_minmax(0,1fr)]">
         <section className={cardClass + " space-y-4"}>
           <h2 className="text-lg font-bold">Audit history</h2>
           <div className="flex items-start gap-3 rounded-xl border border-dashed border-[#dce7db] bg-[#f7f9f6] p-4 dark:border-[#35483b] dark:bg-[#232b25]">

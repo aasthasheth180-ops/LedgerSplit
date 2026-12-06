@@ -6,10 +6,10 @@ import { useGroups } from "../hooks/useGroups";
 import FinancialWorkspace, { actionClass, cardClass, fieldClass, mutedClass, WorkspaceSkeleton } from "../components/layout/FinancialWorkspace";
 
 import ReceiptAllocationTable, {
-  AllocationSummary, allocateRow, isItemMode, shareItem,
+  AllocationSummary, allocateRow, isItemMode, itemMethods, shareItem,
   type Allocation, type EditableReceiptItem, type ReceiptItem as Item, type ReceiptMode,
 } from "../components/ReceiptAllocationTable";
-import { parseMinor } from "../lib/currency";
+import { minorToDecimal, parseMinor } from "../lib/currency";
 import { deriveReceiptUnitPrice, receiptItemErrors } from "../lib/receiptReview";
 
 type EditableItem = EditableReceiptItem & { suggestQuantity?: boolean; derivedPrice?: boolean };
@@ -18,10 +18,10 @@ type Document = {
   id: string;
   expense_id?: number | null;
   saved_shares?: Record<string, string>;
-  reviewed?: { merchant: string; description?: string; date?: string; currency: string; total: string; tax?: string; discount?: string; tip?: string; items: Item[] } | null;
+  reviewed?: { merchant: string | null; description?: string; date?: string; currency: string; total: string; tax?: string; discount?: string; tip?: string; items: Item[] } | null;
   status: "queued" | "review" | "failed" | "applied";
   extraction: { fields: Record<string, string>; warnings: string[]; confidence: Record<string, number>;
-    items: (Item & { quantity_unreadable?: boolean })[] } | null;
+    items: (Item & { quantity_unreadable?: boolean; inferred_unit_price?: boolean })[] } | null;
 };
 type DocumentList = { items: Document[]; next_cursor: string | null };
 type SplitPreview = {
@@ -41,6 +41,15 @@ const statusLabel = { queued: "Queued for OCR", review: "Ready for review", fail
 const blankItem: EditableItem = { name: "", quantity: "", unit_price: "", line_total: "", allocations: {} };
 const totals = ["subtotal", "tax", "discount", "tip", "total"];
 const json = (body: unknown, method = "POST") => ({ method, body: JSON.stringify(body) });
+
+const receiptCurrencies = {
+  USD: "US Dollar ($)", CAD: "Canadian Dollar ($)", EUR: "Euro (€)",
+  GBP: "British Pound (£)", INR: "Indian Rupee (₹)", JPY: "Japanese Yen (¥)",
+};
+
+function receiptMoney(value: string | undefined, currency: Parameters<typeof parseMinor>[1]) {
+  try { return parseMinor(value ?? "", currency); } catch { return undefined; }
+}
 
 function exactSharesMatch(shares: [string, string][], total: string, currency: Parameters<typeof parseMinor>[1]) {
   try {
@@ -79,7 +88,9 @@ function ReceiptItems({items, patch, remove, review}: {
         {itemColumns.map(([key, label]) => <td key={key} className={key === "name" ? "col-span-2 min-w-0 break-words xl:p-2" : "min-w-0 break-words tabular-nums xl:p-2"}>
           <span className="mb-1 block text-xs font-semibold xl:hidden">{label}</span>
           {patch ? <input aria-label={label + " for item " + (index + 1)} data-item-name={key === "name" ? index : undefined}
-            className={control + " !px-2"} inputMode={key === "name" ? "text" : "decimal"} value={item[key]}
+            className={control + " !px-2 xl:!py-1.5 " + (key === "name" ? "" : "text-right tabular-nums") +
+              (review?.[index].errors[key] ? " !border-[#bd655c] dark:!border-[#d58b81]" : "")}
+            inputMode={key === "name" ? "text" : "decimal"} value={item[key]}
             aria-invalid={Boolean(review?.[index].errors[key])}
             aria-describedby={review?.[index].errors[key] ? `receipt-item-${index}-${key}` : undefined}
             onChange={event => patch(index, { [key]: event.target.value })} /> : item[key]}
@@ -90,7 +101,7 @@ function ReceiptItems({items, patch, remove, review}: {
               onClick={() => patch?.(index, { quantity: "1" })}>Use quantity 1</button>
           </>}
           {key === "unit_price" && review?.[index].derivedPrice && item.unit_price &&
-            <p className={mutedClass}>Calculated from the quantity and line total. You can edit it.</p>}
+            <p className={mutedClass}>Inferred from the quantity and line total. Review or edit this price.</p>}
           {key === "unit_price" && review?.[index].calculatedPrice &&
             <button type="button" className="min-h-10 text-xs font-semibold underline"
               aria-label={"Use calculated unit price for item " + (index + 1)}
@@ -117,14 +128,14 @@ function ReceiptItems({items, patch, remove, review}: {
   </table>;
 }
 
-function ImagePreview({ file, large = false }: { file: Blob; large?: boolean }) {
+function ImagePreview({ file, large = false, zoom = false }: { file: Blob; large?: boolean; zoom?: boolean }) {
   const image = useRef<HTMLImageElement>(null);
   useEffect(() => {
     const url = URL.createObjectURL(file);
     if (image.current) image.current.src = url;
     return () => URL.revokeObjectURL(url);
   }, [file]);
-  return <img ref={image} alt={large ? "Original receipt" : "Selected document preview"} className={(large ? "max-h-96 w-full" : "h-24 w-24 shrink-0") + " rounded-xl border border-[#dce7db] object-contain dark:border-[#35483b]"} />;
+  return <img ref={image} alt={large ? "Original receipt" : "Selected document preview"} className={(zoom ? "w-[200%] max-w-none" : large ? "max-h-96 w-full" : "h-24 w-24 shrink-0") + " rounded-xl border border-[#dce7db] object-contain dark:border-[#35483b]"} />;
 }
 
 export default function FinancialDocumentsPage() {
@@ -149,6 +160,7 @@ export default function FinancialDocumentsPage() {
   const [document, setDocument] = useState<Document>();
   const [fields, setFields] = useState<Record<string, string>>({});
   const [splitMode, setSplitMode] = useState<ReceiptMode>("Items");
+  const [useLineItems, setUseLineItems] = useState(true);
   const [receiptShares, setReceiptShares] = useState<Partial<Record<ReceiptMode, Allocation>>>({});
   const shares = receiptShares[splitMode] ?? {};
   const [items, setItems] = useState<EditableItem[]>([]);
@@ -210,10 +222,12 @@ export default function FinancialDocumentsPage() {
     const extracted = record.extraction?.fields ?? {};
     setFields(record.extraction?.warnings.includes("ambiguous_tax") ? { ...extracted, tax: "" } : extracted);
     setStep(2);
-    setSplitMode("Items");
+    setSplitMode(record.extraction?.items.length ? "Items" : "Equal");
+    setUseLineItems(Boolean(record.extraction?.items.length));
     setReceiptShares({});
-    setItems(record.extraction?.items.map(({ name, quantity, unit_price, line_total, quantity_unreadable }) => ({
+    setItems(record.extraction?.items.map(({ name, quantity, unit_price, line_total, quantity_unreadable, inferred_unit_price }) => ({
       name, quantity, unit_price, line_total, allocations: {}, suggestQuantity: !quantity && !quantity_unreadable,
+      derivedPrice: inferred_unit_price,
     })) ?? []);
     setPreview(undefined);
     setMatch(undefined);
@@ -254,6 +268,15 @@ export default function FinancialDocumentsPage() {
     } else {
       setFile(candidate);
     }
+  }
+
+  function backToUploads() {
+    setParams({});
+    setDocument(undefined);
+    setOriginal(undefined);
+    chooseFile();
+    setError("");
+    setNotice("");
   }
 
   useEffect(() => {
@@ -354,9 +377,9 @@ export default function FinancialDocumentsPage() {
     errors: receiptItemErrors(item, group.currency), suggestQuantity: item.suggestQuantity, derivedPrice: item.derivedPrice,
     calculatedPrice: item.unit_price.trim() ? "" : deriveReceiptUnitPrice(item.quantity, item.line_total, group.currency),
   })) : [];
-  const itemsReady = items.length > 0 && itemReview.every(item => !Object.keys(item.errors).length);
-  const itemMode = isItemMode(splitMode) ? splitMode : undefined;
-  const rows = itemMode ? items.map(item => allocateRow(item, itemMode, memberList)) : [];
+  const itemsReady = !useLineItems || (items.length > 0 && itemReview.every(item => !Object.keys(item.errors).length));
+  const itemMode = useLineItems && isItemMode(splitMode) ? splitMode : undefined;
+  const rows = itemMode && group ? items.map(item => allocateRow(item, item.allocationMode ?? itemMode, memberList, group.currency)) : [];
   const selectedShares = Object.entries(shares)
     .filter(([id, value]) => value !== "" && memberList.some(member => String(member.user_id) === id));
   const groupSharesReady = selectedShares.length > 0 && selectedShares.length <= 100 &&
@@ -367,18 +390,19 @@ export default function FinancialDocumentsPage() {
 
   function updateAllocation(index: number, values: Allocation) {
     if (!itemMode) return;
-    patchItem(index, { allocations: { ...items[index].allocations, [itemMode]: values } });
+    patchItem(index, { allocations: { ...items[index].allocations, [items[index].allocationMode ?? itemMode]: values } });
   }
 
   function bulkAssignment(share: boolean, index?: number) {
-    if (!itemMode) return;
+    if (!itemMode || !group) return;
     const updates = items.map((item, position) => {
       if (index !== undefined && index !== position) return item;
-      const values = share ? shareItem(item, itemMode, memberList) : {};
-      return values ? { ...item, allocations: { ...item.allocations, [itemMode]: values } } : undefined;
+      const method = item.allocationMode ?? itemMode;
+      const values = share ? shareItem(item, method, memberList, group.currency) : {};
+      return values ? { ...item, allocations: { ...item.allocations, [method]: values } } : undefined;
     });
     if (updates.some(item => item === undefined)) {
-      setError("Some quantities cannot be shared with every member at this precision. Try fewer members or item quantities.");
+      setError("Some items cannot be shared across every member with the selected method. Check the amounts or choose Equal per item.");
       return;
     }
     setError("");
@@ -388,18 +412,59 @@ export default function FinancialDocumentsPage() {
 
   function receiptPayload() {
     return {
-      merchant: fields.merchant ?? "", date: fields.date || null,
+      merchant: fields.merchant?.trim() || null, date: fields.date || null,
       description: fields.description?.trim() || null,
       currency: fields.currency || "", split_mode: itemMode ? "Items" : splitMode,
       shares: itemMode ? [] : selectedShares.map(([user_id, value]) => ({ user_id: Number(user_id), value })),
-      ...Object.fromEntries(totals.map((name) => [name, fields[name] || (["tip", "discount"].includes(name) ? "0" : "")])),
-      tax: fields.tax?.trim() || (requiresTaxEntry ? "" : "0"),
-      items: items.map(({ name, quantity, unit_price, line_total }, index) => ({
-        name, quantity, unit_price, line_total, assignments: Object.entries(rows[index]?.quantities ?? {})
-          .map(([user_id, quantity]) => ({ user_id: Number(user_id), quantity })),
+      ...Object.fromEntries(totals.map((name) => [name, fields[name] ||
+        (useLineItems ? (["tip", "discount"].includes(name) ? "0" : "") : null)])),
+      tax: fields.tax?.trim() || (useLineItems ? (requiresTaxEntry ? "" : "0") : null),
+      items: (useLineItems ? items : []).map(({ name, quantity, unit_price, line_total }, index) => ({
+        name, quantity, unit_price, line_total, assignments: rows[index]?.assignments ?? [],
+        ...(itemMode ? { allocation_method: itemMethods[items[index].allocationMode ?? itemMode] } : {}),
       })),
     };
   }
+
+  const currency = group?.currency ?? "USD";
+  const scanned = document?.extraction;
+  const detectedCode = scanned?.fields.currency;
+  const detectedCurrency = detectedCode && Object.hasOwn(receiptCurrencies, detectedCode)
+    ? detectedCode as keyof typeof receiptCurrencies : "USD";
+  const hasFinancials = scanned && [
+    ...totals.map(name => scanned.fields[name]),
+    ...scanned.items.flatMap(item => [item.line_total, item.unit_price]),
+  ].some(value => { const amount = receiptMoney(value, detectedCurrency); return amount !== undefined && amount > 0; });
+  const subtotal = receiptMoney(fields.subtotal, currency);
+  const finalTotal = receiptMoney(fields.total, currency);
+  const adjustments = ["tax", "discount", "tip"].map(name => receiptMoney(fields[name]?.trim() || "0", currency));
+  const [tax, discount, tip] = adjustments;
+  const itemAmounts = items.map(item => receiptMoney(item.line_total, currency));
+  const itemSubtotal = itemAmounts.every(amount => amount !== undefined)
+    ? itemAmounts.reduce<number>((sum, amount) => sum + (amount ?? 0), 0) : undefined;
+  const itemDifference = useLineItems && items.length && itemSubtotal !== undefined && subtotal !== undefined
+    ? itemSubtotal - subtotal : 0;
+  const totalsDisagree = subtotal !== undefined && finalTotal !== undefined &&
+    tax !== undefined && discount !== undefined && tip !== undefined &&
+    (subtotal <= 0 || discount > subtotal || subtotal + tax - discount + tip !== finalTotal);
+  const reconciliationError = itemDifference
+    ? `Reviewed items are ${minorToDecimal(Math.abs(itemDifference), currency)} ${currency} ${itemDifference > 0 ? "above" : "below"} the receipt subtotal. Check the original and correct the item amounts or subtotal.`
+    : totalsDisagree ? "The subtotal and adjustments do not match the final total. Check the amounts against the original." : "";
+  const incompleteScan = scanned && (scanned.warnings.length > 0 || !scanned.fields.total ||
+    !scanned.fields.merchant || !scanned.fields.date || !scanned.fields.currency || (scanned.items.length > 0 && !scanned.fields.subtotal));
+  const scanHeading = !scanned ? "Manual receipt review"
+    : !hasFinancials ? "No usable financial information detected"
+    : reconciliationError || scanned.warnings.some(warning => ["item_subtotal_discrepancy", "receipt_total_discrepancy"].includes(warning))
+      ? "Financial reconciliation discrepancy"
+      : incompleteScan ? "Partial extraction" : "Receipt scanned — review required";
+  const scanDetail = !scanned ? "Enter the details from the original image."
+    : !hasFinancials ? "The scan found no usable amounts or item prices. Enter the details yourself or upload another image."
+    : reconciliationError || scanHeading === "Financial reconciliation discrepancy"
+      ? "Check the item amounts, subtotal and adjustments against the original."
+      : incompleteScan ? "Some details are missing or uncertain. Check the original and fill in or correct the marked fields."
+        : "Check the scanned details against the original before assigning shares.";
+  const invalidAdjustments = adjustments.some(value => value === undefined || value < 0);
+  const invalidSubtotal = (useLineItems || Boolean(fields.subtotal?.trim())) && subtotal === undefined;
 
   const writable = Boolean(group && !group.archived_at);
   const draft = JSON.stringify(receiptPayload());
@@ -434,13 +499,18 @@ export default function FinancialDocumentsPage() {
   const pendingRequests = requests.filter((record) => record.status === "pending" && record.debtor_id === groups.currentUserId);
   const field = (name: string, title = name, type = "text") => (
     <Field key={name} label={title}>
-      <input className={control} type={type} value={fields[name] ?? ""} onChange={(e) => changeField(name, e.target.value)} />
-      {kind === "receipt" && name === "currency" && !fields.currency && group &&
-        <span className={mutedClass}>Enter the currency printed on the receipt. Suggested group currency: {group.currency}.</span>}
-      {name === "tax" && requiresTaxEntry &&
+      {kind === "receipt" && name === "currency" ? <>
+        <select className={control} value={fields.currency ?? ""} onChange={e => changeField(name, e.target.value)}>
+          <option value="">Select receipt currency</option>
+          {Object.entries(receiptCurrencies).map(([code, label]) => <option key={code} value={code}>{code} — {label}</option>)}
+        </select>
+        {group && <span className={mutedClass}>Suggested group currency: {group.currency}.</span>}
+      </> : <input className={control} type={type} value={fields[name] ?? ""} onChange={e => changeField(name, e.target.value)} />}
+      {name === "tax" && requiresTaxEntry && !fields.tax?.trim() &&
         <span className={mutedClass}>Check the receipt and enter the tax amount. Enter 0 if there is no tax.</span>}
-      {document?.extraction?.confidence[name] !== undefined && document.extraction.fields[name] === fields[name] &&
-        <span className="text-xs">OCR confidence {document.extraction.confidence[name]}%</span>}
+      {kind === "receipt" && scanned && ["merchant", "date", "currency", "total"].includes(name) &&
+        (!fields[name] || (scanned.fields[name] === fields[name] && (scanned.confidence[name] ?? 100) < 65)) &&
+        <span className={mutedClass}>{fields[name] ? "Check against the original" : "Not detected"}</span>}
     </Field>
   );
 
@@ -461,9 +531,7 @@ export default function FinancialDocumentsPage() {
       {notice && <p role="status" className="rounded-xl bg-[#e3efe5] p-4 text-sm font-semibold text-[#325f3f] dark:bg-[#304236] dark:text-[#d4efda]">{notice}</p>}
       {kind === "receipt" && group && document ? <section className={cardClass + " flex flex-wrap items-center justify-between gap-3"}>
         <div><h2 className="font-bold">{group.name}</h2><p className={mutedClass}>Paid by {group.members.find(member => member.user_id === groups.currentUserId)?.full_name || "you"}</p></div>
-        <button type="button" className="text-sm font-semibold underline" disabled={busy} onClick={() => {
-          setParams({}); setDocument(undefined); setOriginal(undefined); chooseFile(); setError(""); setNotice("");
-        }}>Back to uploads</button>
+        <button type="button" className="text-sm font-semibold underline" disabled={busy} onClick={backToUploads}>Back to uploads</button>
       </section> : <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)]">
       <section className={panel}>
         <div className="flex items-start justify-between gap-3">
@@ -666,18 +734,30 @@ export default function FinancialDocumentsPage() {
           </div>
         </div>
       </div>}
-      {group && document?.status === "failed" && <div className={panel} role="status">
-        OCR could not read the image. Enter the details manually or{" "}
-        <button type="button" className="underline" disabled={busy} onClick={() => void act(async () => {
-          adopt(await request<Document>(docPath + "/retry", { method: "POST" }));
-        })}>retry OCR</button>.
+      {group && document?.status === "failed" && <div className={panel}>
+        <div role="status"><h2 className="font-semibold">Scanning failed</h2>
+          <p className={mutedClass}>Try a sharp, well-lit image with the full document in frame, or retry this scan.</p>
+        </div>
+        <div className="flex flex-wrap gap-3">
+          <button type="button" className={itemAction} disabled={!writable || busy} onClick={() => void act(async () => {
+            adopt(await request<Document>(docPath + "/retry", { method: "POST" }));
+          })}>Retry OCR</button>
+          {kind === "receipt" && <button type="button" className={itemAction} disabled={!writable || busy} onClick={() => void act(async () => {
+            adopt(await request<Document>(docPath + "/manual-review", { method: "POST" }));
+          })}>Enter manually</button>}
+          <button className={itemAction} type="button" disabled={busy} onClick={backToUploads}>Upload another image</button>
+        </div>
       </div>}
-      {group && document && document.status !== "queued" && <section className={panel}>
+      {group && document && (document.status === "review" || document.status === "applied") && <section className={panel}>
         <h2 className="font-semibold">Review {kind === "receipt" ? "receipt" : "payment evidence"}</h2>
-        <button className="underline" type="button" disabled={busy} onClick={() => downloadImage(docPath + "/image")}>Download uploaded image</button>
-        {document.extraction?.warnings.map((warning) => <p key={warning}>{warning.replaceAll("_", " ")}</p>)}
-        {kind === "receipt" && document.status !== "applied" && !document.extraction &&
-          <p className={mutedClass}>No extraction is available. Enter the receipt details manually.</p>}
+        {kind === "payment" && <button className="underline" type="button" disabled={busy} onClick={() => downloadImage(docPath + "/image")}>Download uploaded image</button>}
+        {kind === "receipt" && document.status === "review" && step === 2 && <div className="rounded-xl bg-[#eef4ef] p-3 dark:bg-[#29372e]">
+          <div role="status"><p className="font-semibold">{scanHeading}</p><p className={mutedClass}>{scanDetail}</p></div>
+          <div className="mt-2 flex flex-wrap gap-3">
+            <button className={itemAction} type="button" disabled={busy} onClick={backToUploads}>Upload another image</button>
+            {!hasFinancials && <Link to="/expenses/add" className={itemAction}>Enter an expense manually</Link>}
+          </div>
+        </div>}
         {kind === "receipt" && document.status === "applied" ? <div className="space-y-4">
           <div className="grid items-start gap-4 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
             {original && <div className={panel}><h3 className="font-bold">Original receipt</h3><ImagePreview file={original} large /></div>}
@@ -688,7 +768,8 @@ export default function FinancialDocumentsPage() {
                   {document.reviewed.date && <p className={mutedClass}>{document.reviewed.date}</p>}</div>
                 <p className="font-bold tabular-nums">{document.reviewed.total} {document.reviewed.currency}</p>
               </div>
-              <ReceiptItems items={document.reviewed.items} />
+              {document.reviewed.items.length > 0 ? <ReceiptItems items={document.reviewed.items} />
+                : <p className={mutedClass}>Expense split by final amount.</p>}
             </section>}
           </div>
           {document.saved_shares && Object.keys(document.saved_shares).length > 0 &&
@@ -702,16 +783,40 @@ export default function FinancialDocumentsPage() {
             </section>}
           <Link to="/expenses" className={button}>View expenses</Link>
         </div> : kind === "receipt" ? <>
-          {step === 2 && <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
-            <section className={panel}><h3 className="font-bold">Original receipt</h3>{original ? <ImagePreview file={original} large /> : <p className={mutedClass}>Preview unavailable. Try downloading the uploaded image.</p>}</section>
+          {step === 2 && <div className="grid items-start gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+            <section className={panel}><div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-bold">Original receipt</h3>
+              <button className={itemAction} type="button" disabled={busy} onClick={() => downloadImage(docPath + "/image")}>Download</button></div>{original ? <><ImagePreview file={original} large /><details><summary className="cursor-pointer text-sm font-semibold">Enlarge receipt</summary><div className="overflow-auto"><ImagePreview file={original} large zoom /></div></details></> : <p className={mutedClass}>Preview unavailable. Try downloading the uploaded image.</p>}</section>
             <div className="min-w-0 space-y-4">
               <div className="grid gap-3 sm:grid-cols-2">
                 {field("merchant", "Merchant")}{field("date", "Purchase date", "date")}{field("currency", "Currency")}
                 {field("description", "Expense description")}
                 {totals.map((name) => field(name, name.charAt(0).toUpperCase() + name.slice(1)))}
               </div>
-              <section className={panel}>
-                <h3 className="text-lg font-bold">Itemized receipt</h3>
+              <Field label="Document review">
+                <select className={control} value={useLineItems ? "items" : "total"} onChange={event => {
+                  const itemized = event.target.value === "items";
+                  setUseLineItems(itemized);
+                  if (!itemized && isItemMode(splitMode)) setSplitMode("Equal");
+                  setPreview(undefined);
+                }}>
+                  <option value="items">Review itemized charges</option>
+                  <option value="total">Split the final amount only</option>
+                </select>
+              </Field>
+              {!useLineItems && <p className={mutedClass}>
+                Confirm the final amount and currency. Add a description if the merchant is unknown.
+              </p>}
+              {useLineItems && <section className={panel}>
+                <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-lg font-bold">Itemized receipt</h3>
+                {items.some((item, index) => item.suggestQuantity && !item.quantity.trim() && !itemReview[index].errors.line_total) &&
+                  <button type="button" className={itemAction} onClick={() => {
+                    setItems(previous => previous.map((item, index) => {
+                      if (!item.suggestQuantity || item.quantity.trim() || itemReview[index].errors.line_total) return item;
+                      const unit_price = item.unit_price || deriveReceiptUnitPrice("1", item.line_total, currency);
+                      return { ...item, quantity: "1", unit_price, derivedPrice: !item.unit_price && Boolean(unit_price) };
+                    }));
+                    setPreview(undefined);
+                  }}>Confirm all suggested quantities of 1</button>}</div>
                 <ReceiptItems items={items} patch={patchItem} review={itemReview} remove={index => {
                   setItems(previous => previous.filter((_, position) => position !== index));
                   setPreview(undefined);
@@ -719,18 +824,38 @@ export default function FinancialDocumentsPage() {
                 <button type="button" className={itemAction} onClick={() => {
                   setItems(previous => [...previous, blankItem]); setPreview(undefined);
                 }}><Plus size={16} aria-hidden="true" />Add item</button>
-              </section>
-              <button type="button" className={button} disabled={busy || !items.length} onClick={() => {
+              </section>}
+              {useLineItems && items.length > 0 && <dl className="grid grid-cols-2 gap-3 rounded-xl bg-[#eef4ef] p-3 text-sm dark:bg-[#29372e]">
+                <div><dt>Declared receipt subtotal</dt><dd className="font-semibold">{subtotal === undefined ? "Enter subtotal" : minorToDecimal(subtotal, currency) + " " + currency}</dd></div>
+                <div><dt>Reviewed item subtotal</dt><dd className="font-semibold">{itemSubtotal === undefined ? "Check item amounts" : minorToDecimal(itemSubtotal, currency) + " " + currency}</dd></div>
+              </dl>}
+              {reconciliationError && <p className="text-sm font-semibold text-[#9a3d37] dark:text-[#ffc0b7]">{reconciliationError}</p>}
+              <button type="button" className={button} disabled={busy || Boolean(reconciliationError) ||
+                (!hasFinancials && !(finalTotal !== undefined && finalTotal > 0)) || (useLineItems && !items.length)} onClick={() => {
                 if (!fields.currency?.trim()) {
-                  setError("Enter the receipt currency before assigning members.");
+                  setError("Select the receipt currency before assigning members.");
                   return;
                 }
                 if (fields.currency !== group.currency) {
                   setError("The receipt currency must match the group currency.");
                   return;
                 }
-                if (requiresTaxEntry && !fields.tax?.trim()) {
+                if (requiresTaxEntry && (useLineItems || fields.subtotal) && !fields.tax?.trim()) {
                   setError("Enter the receipt tax before assigning members.");
+                  return;
+                }
+                if (!fields.merchant?.trim() && !fields.description?.trim()) {
+                  setError("Enter a merchant or expense description.");
+                  return;
+                }
+                try {
+                  if (parseMinor(fields.total ?? "", group.currency) <= 0) throw new Error();
+                } catch {
+                  setError("Enter a positive final amount using the receipt currency's precision.");
+                  return;
+                }
+                if (invalidSubtotal || invalidAdjustments) {
+                  setError("Confirm the subtotal and enter valid, nonnegative adjustments before assigning members.");
                   return;
                 }
                 if (!itemsReady) {
@@ -746,7 +871,7 @@ export default function FinancialDocumentsPage() {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="text-lg font-bold">Assign members</h3>
-                <p className={mutedClass}>{fields.merchant} / {items.length} items / {fields.total} {group.currency}</p>
+                <p className={mutedClass}>{fields.merchant || fields.description} / {useLineItems ? items.length + " items" : "Final amount only"} / {fields.total} {group.currency}</p>
               </div>
               {original && <details className="max-w-52 text-sm">
                 <summary className="cursor-pointer font-semibold underline">View original receipt</summary>
@@ -757,11 +882,12 @@ export default function FinancialDocumentsPage() {
               <select className={control + " sm:max-w-xs"} value={splitMode} onChange={event => {
                 setSplitMode(event.target.value as ReceiptMode); setPreview(undefined); setError("");
               }}>
-                <optgroup label="Split each item">
+                {useLineItems && <optgroup label="Split each item">
                   <option value="Items">Item quantities</option>
                   <option value="ItemEqual">Equal per item</option>
                   <option value="ItemPercent">Percentage per item</option>
-                </optgroup>
+                  <option value="ItemExact">Exact amounts per item</option>
+                </optgroup>}
                 <optgroup label="Split the whole receipt">
                   <option value="Equal">Receipt-wide equal</option>
                   <option value="Percent">Receipt-wide percentage</option>
@@ -770,12 +896,9 @@ export default function FinancialDocumentsPage() {
               </select>
             </Field>
             {itemMode ? <>
-              <p className={mutedClass}>{itemMode === "ItemEqual"
-                ? "Select members on each row. Any leftover thousandth of a unit is assigned in member ID order."
-                : itemMode === "ItemPercent" ? "Each row must total 100%. Percentages can have two decimals and must convert to quantities with up to three decimals."
-                  : "Assign the full purchased quantity on each row, using up to three decimal places."}</p>
-              <ReceiptAllocationTable items={items} rows={rows} mode={itemMode} members={memberList}
-                onChange={updateAllocation} onBulk={bulkAssignment} />
+              <p className={mutedClass}>Set a default method above, or choose a different method on any row. Percentages and exact amounts share the cost without changing the purchased quantity.</p>
+              <ReceiptAllocationTable items={items} rows={rows} mode={itemMode} members={memberList} currency={currency}
+                onMethod={(index, method) => patchItem(index, { allocationMode: method })} onChange={updateAllocation} onBulk={bulkAssignment} />
             </> : <div className="grid gap-3 sm:grid-cols-2">
               {memberList.map(member => {
                 const update = (value: string) => {
@@ -789,8 +912,8 @@ export default function FinancialDocumentsPage() {
                 </Field>;
               })}
             </div>}
-            <AllocationSummary items={items} rows={rows} members={memberList} currency={group.currency}
-              total={fields.total ?? ""} serverShares={preview?.shares} receiptWide={!itemMode} ready={assignmentsReady} />
+            <AllocationSummary rows={rows} members={memberList} currency={group.currency}
+              total={fields.total ?? ""} subtotal={fields.subtotal} serverShares={preview?.shares} receiptWide={!itemMode} ready={assignmentsReady} />
           </>}
           {step === 4 && <div className="grid items-start gap-4 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
             {original && <section className={panel}><h3 className="font-bold">Original receipt</h3><ImagePreview file={original} large /></section>}
@@ -802,9 +925,9 @@ export default function FinancialDocumentsPage() {
                 </div>
                 <p className="font-bold tabular-nums">{fields.total} {fields.currency || group.currency}</p>
               </div>
-              <p className={mutedClass}>{group.name} ? Paid by {group.members.find(member => member.user_id === groups.currentUserId)?.full_name || "you"}{fields.date ? " ? " + fields.date : ""}</p>
-              <ReceiptItems items={items} />
-              <p className={mutedClass}>Tax {fields.tax || "0"} ? Tip {fields.tip || "0"} ? Discount {fields.discount || "0"}</p>
+              <p className={mutedClass}>{group.name} · Paid by {group.members.find(member => member.user_id === groups.currentUserId)?.full_name || "you"}{fields.date ? " · " + fields.date : ""}</p>
+              {useLineItems && <ReceiptItems items={items} />}
+              <p className={mutedClass}>Tax {fields.tax || (useLineItems ? "0" : "unrecorded")} · Tip {fields.tip || (useLineItems ? "0" : "unrecorded")} · Discount {fields.discount || (useLineItems ? "0" : "unrecorded")}</p>
             </section>
           </div>}
           <div className="flex flex-wrap gap-2">

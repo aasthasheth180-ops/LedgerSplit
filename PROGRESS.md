@@ -427,3 +427,45 @@ Receipt parsing now excludes anchored payment metadata and recognizes merchant e
 Receipt review suggests quantity 1 when a priced line lacks a printed quantity. The reviewer must confirm or correct it. Derived prices use integer minor units and must multiply back to the line total exactly. All six split methods retain the existing API contract, which requires valid item details even for receipt-wide methods. Server preview remains authoritative.
 
 The focused backend selection passed 12 tests, and the complete frontend suite passed 144 tests across 16 files. Synthetic Chromium passed the review, allocation, confirmation and saved-receipt flow at 1440 and 390 pixels. TypeScript and the production-compatible build passed. The hosted gate expects 23 financial document tests. Real Tesseract and database-backed deletion and reconciliation remain pending for this revision.
+
+## Stage 1 core stabilization
+
+The financial pages now reload group and ledger data when the browser regains focus. The balances endpoint already reads PostgreSQL, so the refresh requires no financial cache invalidation. Payment request eligibility matches the backend debtor and duplicate-request rules. The form distinguishes an unselected recipient from an ineligible group.
+
+Balance charts now show zero-state messages and reverse expenses at their recorded void timestamp when reconstructing past positions. The regular expense list keeps its existing active-only behavior. Owner Financial History opens at the newest page, labels historical opening snapshots, uses current member names when available and preserves the original audit rows.
+
+Local verification used a fresh loopback PostgreSQL 18 cluster with independent integration and browser databases. Both migration targets upgraded successfully and the test target had no migrations pending. The focused backend suite passed 115 tests. The public cloud launcher can embed OCR only. It does not launch reconciliation or reminder workers. The current public worker configuration was not inspected. A bounded, separately scheduled reconciliation invocation would require infrastructure approval.
+
+The final frontend run passed 145 tests across 16 files. The database-backed Chromium Maple Street Apartment journey passed, including all four opening and updated balances, debtor eligibility, the $20 request, notification, repayment, confirmation, fulfilled request, $20 settlement volume and owner audit access. A one-shot reconciliation on that synthetic group recorded one run with zero open findings. The local proxy replicated the deployed refresh-cookie path for this test.
+
+## General receipt and bill review
+
+Receipt OCR retains Tesseract word positions and uses row alignment to rejoin separated labels and amounts. Invoice total and amount-due variants are recognized. Conflicting totals require review. Derived unit prices are marked as inferred. Payment screenshot extraction still uses its original text input and rules.
+
+Reviewers can choose itemized charges or a final-amount split. The latter accepts empty itemization and unknown metadata while preserving the same confirmed expense transaction, participant checks and receipt idempotency key. When a subtotal is supplied, it must reconcile with the relevant adjustments and final amount.
+
+All 28 financial document tests passed against isolated PostgreSQL, with the real OCR calls represented by deterministic fixture text in this local run. All 146 frontend tests and the production-compatible build passed. Hosted OCR is configured for the expanded 28-test document gate. The held-out corpus evaluator is documented in Financial System. Local real Tesseract and independent held-out evaluation remain pending.
+
+### Local stabilization and real OCR checkpoint
+
+Windows Tesseract 5.4.0 with English language data now runs through the native document worker against the existing isolated browser database. FastAPI readiness and the document worker heartbeat were verified. The regular-member activity endpoint returns group expenses and participant-scoped payments and requests. Administrative audit and reconciliation remain owner-only. Receipt review uses compact aligned desktop rows with inline validation.
+
+The focused isolated PostgreSQL run with real Tesseract passed 35 tests. Two database-backed Chromium journeys passed, covering owner and member Financial History, receipt expense creation, updated balances, payment screenshot OCR, recipient confirmation and duplicate confirmation rejection. The full frontend suite passed 147 tests. TypeScript and the production-compatible build passed. A separate synthetic Chromium check reached and edited the eighth member column on row 32 at both 1440 and 390 pixels.
+
+A separate four-image synthetic holdout covered a utility bill, retail receipt, café receipt and lodging invoice with blur, rotation or contrast changes. Tesseract reported no image failures. Currency and total matched 4/4 each, merchant 3/4, date and subtotal 2/2 each, and tax, discount and tip 1/1 each. Three of six item rows matched exactly. Name and name-matched line total scored 3/6 each. Name-matched quantities and unit prices scored 0/2 each. This small corpus identifies remaining item extraction errors and provides no accuracy estimate for receipt photographs. Redis-backed rate limiting and public deployment were outside this local checkpoint.
+
+### Final receipt review and allocation checkpoint
+
+Receipt review now distinguishes queued processing, completed scans that require review, partial extraction, missing financial information, discrepancies and processing failures. It reuses manual review and the existing retry and upload flows. The review surfaces the exact item subtotal difference and blocks allocation until known discrepancies are corrected. The six-currency selector, bulk quantity confirmation, original-image enlargement and compact download action reduce manual review friction.
+
+Each item can use an independent method. Equal and percentage methods divide the line cost in minor units without changing the purchased quantity. Exact amounts must sum to the line total, and quantity splits must cover the purchased units. The existing server preview and proportional adjustment calculations remain authoritative. Legacy quantity payloads remain supported, and existing applied receipt snapshots retain their original shape. No migration is required.
+
+Local verification used isolated PostgreSQL and native Tesseract. The focused backend run passed 42 tests, and all 156 frontend tests passed. TypeScript and the production-compatible build passed. The database-backed receipt and payment evidence Chromium journey passed. Separate Chromium checks with synthetic data edited the last member's allocation on item 32 at widths of 1440 and 390 pixels with both four and eight members. Hosted execution and Redis-backed rate limiting were outside this checkpoint.
+
+## README and release-preparation checkpoint
+
+The owner reports that all 15 manual functional acceptance checks passed. This is recorded as owner-reported manual acceptance, separate from automated results; it was not rerun as part of this documentation-only task. README testing evidence retains the distinction between the 42-test local focused backend selection and the 945-test hosted full regression for commit `2729637`.
+
+The README was refreshed against the current source, workflow evidence, deployment configuration and technical documentation. Three synthetic receipt-review, item-allocation and owner Financial History screenshots were added under `docs/images/`; they contain synthetic preview data and are labeled as such. A dedicated sign-in-state screenshot remains an optional improvement because the existing authentication image shows account creation. No application behavior or automated workflow was changed for this documentation checkpoint.
+
+Documentation validation performed: all 37 Markdown file/image references resolved, all HTML screenshot paths exist, and no local anchors were broken. The committed OCR test source at `2729637` defines 21 test functions expanding to 23 cases, and its workflow gate required 23; current `pytest --collect-only` reports 28 cases and the worktree gate requires 28. The expanded gate has no hosted result yet. All README Mermaid blocks were reviewed, including the financial mutation sequence; no local Mermaid parser is installed, so automated syntax rendering was unavailable. The three added images were confirmed as synthetic previews without private information. `git diff --check` passed. No application behavior was changed.

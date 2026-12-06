@@ -17,6 +17,7 @@ from app.models.financial_audit import (
 )
 from app.models.financial_event import FinancialEventSequence, FinancialOutbox, ReconciliationTrigger
 from app.models.group import Group
+from app.models.group_member import GroupMember
 from app.models.payment import Payment
 from app.models.payment_request import PaymentRequest
 from app.models.user import User
@@ -45,7 +46,7 @@ def historical_group(db_session, payment_setup):
     return payment_setup
 
 
-def test_confirmation_records_actor_correlation_and_allocation(db_session, historical_group):
+def test_confirmation_records_actor_correlation_and_allocation(client, db_session, historical_group):
     data = historical_group
     group_id = data["group_id"]
     item = create_request(db_session, data)
@@ -68,6 +69,20 @@ def test_confirmation_records_actor_correlation_and_allocation(db_session, histo
     balances, issues = inspect_ledger(db_session, group_id)
     assert issues == {}
     assert balances[str(data["alice_id"])] == "40.00"
+    db_session.add(GroupMember(group_id=group_id, user_id=data["outsider_id"], role="member"))
+    db_session.flush()
+    activity = f"/groups/{group_id}/financial-activity"
+    try:
+        app.dependency_overrides[get_current_user] = lambda: db_session.get(User, data["bob_id"])
+        response = client.get(activity)
+        assert response.status_code == 200
+        assert {"payment.confirmed", "request.applied"} <= {event["operation"] for event in response.json()}
+        app.dependency_overrides[get_current_user] = lambda: db_session.get(User, data["outsider_id"])
+        response = client.get(activity)
+        assert response.status_code == 200
+        assert {event["entity_kind"] for event in response.json()} == {"expense"}
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
 
 
 def test_audit_and_allocation_roll_back_on_confirmation_failure(db_session, historical_group, monkeypatch):
@@ -158,10 +173,19 @@ def test_reconciliation_opens_resolves_and_reopens_once(db_session, historical_g
 def test_owner_scope_and_pagination(client, db_session, historical_group):
     data = historical_group
     url = f"/groups/{data['group_id']}/financial-audit"
+    base = f"/groups/{data['group_id']}"
+    activity = base + "/financial-activity"
     assert client.get(url).status_code == 401
     app.dependency_overrides[get_current_user] = lambda: db_session.get(User, data["bob_id"])
     try:
         assert client.get(url).status_code == 403
+        assert client.get(base + "/financial-reconciliation").status_code == 403
+        events = client.get(activity).json()
+        assert any(event["entity_kind"] == "expense" for event in events)
+        assert all(set(event) == {"id", "operation", "entity_kind", "entity_id", "occurred_at", "after"} for event in events)
+        assert all(set(event["after"]) <= {"amount", "description", "status"} for event in events)
+        app.dependency_overrides[get_current_user] = lambda: db_session.get(User, data["outsider_id"])
+        assert client.get(activity).status_code == 403
         app.dependency_overrides[get_current_user] = lambda: db_session.get(User, data["alice_id"])
         response = client.get(url, params={"limit": 1})
         assert response.status_code == 200
@@ -170,6 +194,10 @@ def test_owner_scope_and_pagination(client, db_session, historical_group):
         assert first["actor_id"] is None
         second, = client.get(url, params={"limit": 1, "after_id": first["id"]}).json()
         assert second["id"] > first["id"]
+        newest = client.get(url, params={"limit": 2, "newest_first": True}).json()
+        assert newest[0]["id"] > newest[1]["id"]
+        previous, = client.get(url, params={"limit": 1, "newest_first": True, "before_id": newest[0]["id"]}).json()
+        assert previous["id"] == newest[1]["id"]
     finally:
         app.dependency_overrides.pop(get_current_user, None)
 

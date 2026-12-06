@@ -198,6 +198,8 @@ def get_group_expenses(
     db: Session,
     group_id: int,
     requester_id: int,
+    *,
+    include_voided: bool = False,
 ) -> list[tuple[Expense, list[ExpenseSplit]]]:
 
     # Verify the group exists.
@@ -223,11 +225,13 @@ def get_group_expenses(
             detail="You are not a member of this group",
         )
 
-    # Query 1: Fetch all expenses in the group.
+    scope = [Expense.group_id == group_id]
+    if not include_voided:
+        scope.append(Expense.voided_at.is_(None))
     expenses = list(
         db.scalars(
             select(Expense)
-            .where(Expense.group_id == group_id,Expense.voided_at.is_(None),)
+            .where(*scope)
             .order_by(
                 Expense.created_at.desc(),
                 Expense.id.desc(),

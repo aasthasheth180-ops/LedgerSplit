@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useApi } from "./useApi";
 import type {
   GroupResponse,
@@ -79,9 +79,14 @@ export function useGroups() {
     };
   }, [request, revision]);
 
-  function reload() {
+  const reload = useCallback(() => {
     setRevision((previous) => previous + 1);
-  }
+  }, []);
+
+  useEffect(() => {
+    window.addEventListener("focus", reload);
+    return () => window.removeEventListener("focus", reload);
+  }, [reload]);
 
   return {
     groups,

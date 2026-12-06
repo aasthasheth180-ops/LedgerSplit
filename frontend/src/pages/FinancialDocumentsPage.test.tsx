@@ -74,7 +74,7 @@ it("requires confirmation of suggested quantities and validates exact prices bef
   expect(price(2).value).toBe("4.25");
   fireEvent.click(next);
   expect(screen.getByRole("heading", { name: "Assign members" })).toBeTruthy();
-  expect(within(screen.getByLabelText("Split method")).getAllByRole("option")).toHaveLength(6);
+  expect(within(screen.getByLabelText("Split method")).getAllByRole("option")).toHaveLength(7);
 });
 
 it("derives only exactly representable prices, including whole yen", () => {
@@ -142,11 +142,11 @@ it("requires manual receipt currency and tax when OCR reports ambiguity", async 
   });
   fireEvent.click(screen.getByRole("button", { name: "Scan Receipt" }));
   const next = await screen.findByRole("button", { name: "Continue to Assign Members" });
-  const currency = screen.getByRole<HTMLInputElement>("textbox", { name: /^Currency/ });
+  const currency = screen.getByRole<HTMLSelectElement>("combobox", { name: /^Currency/ });
   expect(currency.value).toBe("");
   expect(screen.getByText(/Suggested group currency: USD/)).toBeTruthy();
   fireEvent.click(next);
-  expect(screen.getByRole("alert").textContent).toContain("Enter the receipt currency");
+  expect(screen.getByRole("alert").textContent).toContain("Select the receipt currency");
   fireEvent.change(currency, { target: { value: "USD" } });
   fireEvent.click(next);
   expect(screen.getByRole("alert").textContent).toContain("Enter the receipt tax");
@@ -190,12 +190,12 @@ it("validates item allocations, preserves each method and sends server-compatibl
   const quantity = () => table.getByRole<HTMLInputElement>("textbox", { name: /^Quantity for Test member/ });
   fireEvent.change(quantity(), { target: { value: "0.375" } });
   expect(table.getByRole("cell", { name: "Underallocated" })).toBeTruthy();
-  expect(screen.getByRole("progressbar", { name: "Test member share of receipt" }).getAttribute("value")).toBe("25");
+  expect(screen.getByRole("progressbar", { name: "Test member share of item subtotal" }).getAttribute("value")).toBe("25");
   fireEvent.change(table.getByRole("textbox", { name: /^Quantity for Robin/ }), { target: { value: "1.126" } });
   expect(table.getByRole("cell", { name: "Overallocated" })).toBeTruthy();
   fireEvent.change(table.getByRole("textbox", { name: /^Quantity for Robin/ }), { target: { value: "1.125" } });
   expect(next.disabled).toBe(false);
-  expect(screen.getByRole("progressbar", { name: "Robin share of receipt" }).getAttribute("value")).toBe("75");
+  expect(screen.getByRole("progressbar", { name: "Robin share of item subtotal" }).getAttribute("value")).toBe("75");
 
   fireEvent.change(method, { target: { value: "ItemEqual" } });
   expect(next.disabled).toBe(true);
@@ -217,8 +217,7 @@ it("validates item allocations, preserves each method and sends server-compatibl
   fireEvent.change(percent("Test member"), { target: { value: "25.01" } });
   expect(next.disabled).toBe(true);
   fireEvent.change(percent("Robin"), { target: { value: "74.99" } });
-  expect(table.getByRole("cell", { name: /Try Equal per item or Item quantities/ })).toBeTruthy();
-  expect(next.disabled).toBe(true);
+  expect(next.disabled).toBe(false);
   fireEvent.change(percent("Test member"), { target: { value: "25" } });
   fireEvent.change(percent("Robin"), { target: { value: "75" } });
   fireEvent.change(method, { target: { value: "ItemEqual" } });
@@ -229,7 +228,36 @@ it("validates item allocations, preserves each method and sends server-compatibl
   await screen.findByText("Robin / 9.00 USD");
   const previewCall = request.mock.calls.find(([path]) => path.endsWith("/receipt-preview"));
   expect(JSON.parse(previewCall![1].body)).toMatchObject({
-    split_mode: "Items", items: [{ assignments: [{ user_id: 2, quantity: "0.375" }, { user_id: 3, quantity: "1.125" }] }],
+    split_mode: "Items", items: [{ allocation_method: "percentage", assignments: [{ user_id: 2, value: "25.00" }, { user_id: 3, value: "75.00" }] }],
+  });
+});
+
+it("reviews a bill total without fabricating merchant or line items", async () => {
+  request.mockImplementation((path: string) => Promise.resolve(path.endsWith("/receipt-preview")
+    ? { shares: { 2: "24.00" } } : {
+      id: "utility", status: "review", extraction: {
+        fields: { total: "24.00", currency: "USD" }, items: [],
+        confidence: { total: 95 }, warnings: ["missing_items", "missing_merchant"],
+      },
+    }));
+  render(<MemoryRouter><FinancialDocumentsPage /></MemoryRouter>);
+  fireEvent.change(screen.getByLabelText("Group"), { target: { value: "1" } });
+  fireEvent.change(screen.getByLabelText("PNG or JPEG image"), {
+    target: { files: [new File(["png"], "synthetic.png", { type: "image/png" })] },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Scan Receipt" }));
+  const next = await screen.findByRole<HTMLButtonElement>("button", { name: "Continue to Assign Members" });
+  expect((screen.getByLabelText("Document review") as HTMLSelectElement).value).toBe("total");
+  fireEvent.change(screen.getByLabelText("Expense description"), { target: { value: "Utility bill" } });
+  fireEvent.click(next);
+  expect(within(screen.getByLabelText("Split method")).getAllByRole("option")).toHaveLength(3);
+  fireEvent.click(screen.getByLabelText("Share for Test member"));
+  fireEvent.click(screen.getByRole("button", { name: "Preview shares" }));
+  await screen.findByText("Test member / 24.00 USD");
+  const [, options] = request.mock.calls.find(([path]) => path.endsWith("/receipt-preview"))!;
+  expect(JSON.parse(options.body)).toMatchObject({
+    merchant: null, description: "Utility bill", total: "24.00", subtotal: null,
+    tax: null, items: [], split_mode: "Equal",
   });
 });
 
@@ -468,14 +496,12 @@ it("allocates one unit across three selected members deterministically and rejec
   const members = [30, 10, 20].map(user_id => ({ user_id, full_name: null }));
   const item: EditableReceiptItem = { name: "Tea", quantity: "1", unit_price: "3.00", line_total: "3.00",
     allocations: { ItemEqual: { 30: "1", 10: "1", 20: "1" }, Items: { 10: "0", 20: "1" } } };
-  expect(allocateRow(item, "ItemEqual", members)).toEqual({
-    status: "Allocated with quantity remainder", valid: true, quantities: { 10: "0.334", 20: "0.333", 30: "0.333" },
-  });
-  expect(allocateRow(item, "Items", members).quantities).toEqual({ 20: "1" });
-  expect(allocateRow({ ...item, quantity: "0" }, "ItemEqual", members).valid).toBe(false);
-  expect(allocateRow({ ...item, allocations: { Items: { 10: "0" } } }, "Items", members).valid).toBe(false);
-  expect(allocateRow({ ...item, allocations: { Items: { 10: "0.0001" } } }, "Items", members).status).toMatch(/3 decimal/);
-  expect(allocateRow({ ...item, allocations: { ItemPercent: { 10: "100.001" } } }, "ItemPercent", members).status).toMatch(/2 decimal/);
+  expect(allocateRow(item, "ItemEqual", members, "USD").provisional).toEqual({ 10: 100, 20: 100, 30: 100 });
+  expect(allocateRow(item, "Items", members, "USD").valid).toBe(false);
+  expect(allocateRow({ ...item, quantity: "0" }, "ItemEqual", members, "USD").valid).toBe(false);
+  expect(allocateRow({ ...item, allocations: { Items: { 10: "0" } } }, "Items", members, "USD").valid).toBe(false);
+  expect(allocateRow({ ...item, allocations: { Items: { 10: "0.0001" } } }, "Items", members, "USD").valid).toBe(false);
+  expect(allocateRow({ ...item, allocations: { ItemPercent: { 10: "100.001" } } }, "ItemPercent", members, "USD").valid).toBe(false);
 });
 
 it("uses the submitted unequal shares for synthetic preview, saved receipt and expense", async () => {
@@ -553,4 +579,69 @@ it("keeps receipt-wide totals pending and ignores stale automatic and explicit p
   mounted.rerender(<MemoryRouter><FinancialDocumentsPage /></MemoryRouter>);
   await act(async () => { replies[3]({ shares: { 3: "99.00" } }); });
   expect(summary.queryByText("99.00 USD")).toBeNull();
+});
+
+async function scanFixture(result: unknown) {
+  request.mockResolvedValueOnce(result);
+  render(<MemoryRouter><FinancialDocumentsPage /></MemoryRouter>);
+  fireEvent.change(screen.getByLabelText("Group"), { target: { value: "1" } });
+  fireEvent.change(screen.getByLabelText("PNG or JPEG image"), {
+    target: { files: [new File(["png"], "synthetic.png", { type: "image/png" })] },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Scan Receipt" }));
+}
+
+it.each(["promotional flyer", "product list", "shopping list", "unreadable receipt", "document without amounts"])(
+  "offers manual entry and another upload after a %s produces no usable values", async () => {
+    await scanFixture({ id: "empty", status: "review", extraction: {
+      fields: { merchant: "Synthetic header" }, items: [], warnings: ["missing_items"], confidence: {},
+    } });
+    expect(await screen.findByText("No usable financial information detected")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Retry OCR" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Enter an expense manually" }).getAttribute("href")).toBe("/expenses/add");
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Continue to Assign Members" }).disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "Confirm & Create Expense" })).toBeNull();
+    fireEvent.change(screen.getByRole("combobox", { name: /^Currency/ }), { target: { value: "USD" } });
+    fireEvent.change(screen.getByRole("textbox", { name: /^Total/ }), { target: { value: "10.00" } });
+    fireEvent.click(screen.getByRole("button", { name: "Continue to Assign Members" }));
+    expect(screen.getByRole("heading", { name: "Assign members" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /^Back$/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Upload another image" }));
+    expect(screen.getByLabelText("PNG or JPEG image")).toBeTruthy();
+  },
+);
+
+it("distinguishes queued and failed OCR and supports retry and manual review", async () => {
+  await scanFixture({ id: "retry", status: "failed", extraction: null });
+  expect(await screen.findByText("Scanning failed")).toBeTruthy();
+  expect(screen.getByText(/sharp, well-lit image/)).toBeTruthy();
+  request.mockResolvedValueOnce({ id: "retry", status: "queued", extraction: null });
+  fireEvent.click(screen.getByRole("button", { name: "Retry OCR" }));
+  expect(await screen.findByRole("progressbar", { name: "Waiting for OCR" })).toBeTruthy();
+  request.mockResolvedValueOnce({ id: "retry", status: "review", extraction: null });
+  fireEvent.click(screen.getByRole("button", { name: "Enter manually" }));
+  expect(await screen.findByText("Manual receipt review")).toBeTruthy();
+  expect(request.mock.calls.map(([path]) => path)).toEqual([
+    expect.stringMatching(/\/documents\/receipt(?:\?|$)/), "/groups/1/documents/retry/retry", "/groups/1/documents/retry/manual-review",
+  ]);
+});
+
+it.each([
+  ["Receipt scanned — review required", { date: "2026-10-01" }, "2.00"],
+  ["Partial extraction", {}, "2.00"],
+  ["Financial reconciliation discrepancy", { date: "2026-10-01" }, "1.00"],
+])("shows %s based on extracted values", async (message, extra, line) => {
+  await scanFixture({ id: "feedback", status: "review", extraction: {
+    fields: { merchant: "Synthetic", currency: "USD", total: "2.00", subtotal: "2.00", ...extra },
+    items: [{ name: "Tea", quantity: "1", unit_price: line, line_total: line }], warnings: [], confidence: {},
+  } });
+  expect(await screen.findByText(message)).toBeTruthy();
+  if (line === "1.00") {
+    expect(screen.getByText(/1.00 USD below/)).toBeTruthy();
+    const next = screen.getByRole<HTMLButtonElement>("button", { name: "Continue to Assign Members" });
+    expect(next.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Line total for item 1"), { target: { value: "2.00" } });
+    fireEvent.change(screen.getByLabelText("Unit price for item 1"), { target: { value: "2.00" } });
+    expect(next.disabled).toBe(false);
+  }
 });

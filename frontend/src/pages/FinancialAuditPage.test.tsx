@@ -16,7 +16,7 @@ function show(overrides = {}) {
   groups.mockReturnValue({
     currentUserId: 1,
     groups: [
-      { id: 3, name: "Owned group", currency: "USD", members: [{ user_id: 1, role: "owner" }] },
+      { id: 3, name: "Owned group", currency: "USD", members: [{ user_id: 1, role: "owner", full_name: "Sample Owner" }] },
       { id: 4, name: "Joined group", members: [{ user_id: 1, role: "member" }] },
     ],
     ...overrides,
@@ -27,21 +27,34 @@ function show(overrides = {}) {
 it("loads both owner reports only after a group is selected", async () => {
   request.mockImplementation((url: string) => Promise.resolve(url.includes("financial-audit") ?
     [{ id: 1, operation: "expense.created", entity_kind: "expense", entity_id: 2, occurred_at: "2026-12-01T00:00:00Z", after: { amount: "24.00", description: "Supplies" } },
-      { id: 2, operation: "payment.confirmed", entity_kind: "payment", entity_id: 3, occurred_at: "2026-12-01T00:00:00Z" }] :
+      { id: 2, operation: "payment.confirmed", entity_kind: "payment", entity_id: 3, occurred_at: "2026-12-01T00:00:00Z" },
+      { id: 3, operation: "opening_state", entity_kind: "member", entity_id: 1, occurred_at: "2026-12-01T00:00:00Z" }] :
     { report: null, findings: [] }));
   show();
-  expect(screen.queryByRole("option", { name: "Joined group" })).toBeNull();
+  expect(screen.getByRole("option", { name: "Joined group" })).toBeTruthy();
   expect(screen.getByText("Select a group to view activity")).toBeTruthy();
   expect(request).not.toHaveBeenCalled();
   fireEvent.change(screen.getByRole("combobox", { name: "Group" }), { target: { value: "3" } });
   expect(await screen.findByText(/expense created/)).toBeTruthy();
   expect(screen.getByText("24.00 USD")).toBeTruthy();
   expect(screen.getByText("Supplies")).toBeTruthy();
+  expect(screen.getByText("Opening ledger snapshot")).toBeTruthy();
+  expect(screen.getByText(/Sample Owner/)).toBeTruthy();
   expect(screen.getByText("Events on this page")).toBeTruthy();
   fireEvent.change(screen.getByRole("combobox", { name: "Event type" }), { target: { value: "payment" } });
   expect(screen.queryByText("Supplies")).toBeNull();
   expect(screen.getByText("Reconciliation has not run for this group.")).toBeTruthy();
   expect(request).toHaveBeenCalledTimes(2);
+});
+
+it("loads the restricted activity feed for regular members without requesting owner reports", async () => {
+  request.mockClear();
+  request.mockResolvedValueOnce([]);
+  show();
+  fireEvent.change(screen.getByRole("combobox", { name: "Group" }), { target: { value: "4" } });
+  await screen.findByRole("heading", { name: "Member activity" });
+  expect(screen.queryByRole("heading", { name: "Reconciliation" })).toBeNull();
+  expect(request.mock.calls.map(([path]) => path)).toEqual(["/groups/4/financial-activity?limit=26"]);
 });
 
 it("shows a group skeleton and retries a group error", () => {
