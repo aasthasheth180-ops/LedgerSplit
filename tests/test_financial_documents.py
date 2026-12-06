@@ -159,30 +159,51 @@ def test_spatial_receipt_rejoins_aligned_amounts_only():
       "GRAND TOTAL CAD 16.00"], "CAD", "16.00", ["soup", "cake"], 0.55),
 ])
 def test_document_layout_samples(lines, currency, total, expected_items, blur):
-    # Synthetic images deliberately vary the width of the right-hand amount column.
-    image = Image.new("L", (1000, 80 + len(lines) * 64), 245)
+    # Synthetic document with separated label and amount columns.
+    image = Image.new("L", (1600, 120 + len(lines) * 100), 255)
     draw = ImageDraw.Draw(image)
-    font = ImageFont.load_default(size=40)
+    font = ImageFont.load_default(size=60)
+
     for index, line in enumerate(lines):
         label, _, amount = line.rpartition(" ")
-        y = 25 + index * 64
+        y = 40 + index * 100
+
         if re.fullmatch(r"\d+\.\d{2}", amount):
-            draw.text((45, y), label, font=font, fill=30)
-            amount_x = max(380 + index % 2 * 30, 80 + int(draw.textlength(label, font=font)))
-            # Keep decimal points legible across OCR engine versions.
-            draw.text((amount_x, y), amount, font=font, fill=30, stroke_width=1, stroke_fill=30)
+            draw.text((60, y), label, font=font, fill=0)
+
+            amount_x = max(
+                850 + index % 2 * 50,
+                120 + int(draw.textlength(label, font=font))
+            )
+
+            draw.text(
+                (amount_x, y),
+                amount,
+                font=font,
+                fill=0
+            )
         else:
-            draw.text((45, y), line, font=font, fill=30)
+            draw.text((60, y), line, font=font, fill=0)
+
     data = BytesIO()
-    image.filter(ImageFilter.GaussianBlur(blur)).save(data, format="PNG")
+    image.filter(ImageFilter.GaussianBlur(blur)).save(
+        data, format="PNG"
+    )
+
     recognized = FixtureOCR(lines).recognize(data.getvalue())
     result = extract_document("receipt", recognized)
-    assert (result["fields"].get("currency"), result["fields"].get("total")) == (currency, total), [
+
+    assert (
+        result["fields"].get("currency"),
+        result["fields"].get("total")
+    ) == (currency, total), [
         line.text for line in recognized
     ]
-    assert [row["name"].casefold() for row in result["items"]] == expected_items, recognized
 
-
+    assert [
+        row["name"].casefold()
+        for row in result["items"]
+    ] == expected_items, recognized
 def test_non_itemized_document_creates_one_expense_without_synthetic_items(client, db_session, historical_group, as_user):
     data = historical_group
     as_user(data["alice_id"])
